@@ -1,0 +1,208 @@
+@import "tailwindcss";
+
+/*
+  Sistema visual "Custodia".
+  La idea rectora: todo en este sistema es un registro numerado que cambia de manos.
+  Los identificadores (etiqueta de equipo, serie, N.º de acta, N.º de ticket) se tratan
+  como objetos tipográficos de primera clase —monoespaciados, con una marca de color de
+  la empresa activa— porque son lo que la gente realmente busca y dicta por teléfono.
+*/
+
+@theme {
+  --font-display: "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Public Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+
+  --color-ink: #14181f;
+  --color-graphite: #232932;
+  --color-slate: #5b6573;
+  --color-paper: #faf9f6;
+  --color-surface: #ffffff;
+  --color-rule: #e3e2dd;
+
+  --color-signal: #b45309;
+  --color-alert: #b42318;
+  --color-ok: #15803d;
+  --color-calm: #1f3a93;
+
+  --radius-card: 6px;
+}
+
+:root {
+  /* La empresa activa pinta esta variable; el resto del sistema la hereda. */
+  --brand: #1f3a93;
+
+  --ground: var(--color-paper);
+  --panel: var(--color-surface);
+  --line: var(--color-rule);
+  --text: var(--color-ink);
+  --text-muted: var(--color-slate);
+  --rail: #171b22;
+  --rail-text: #d6d9de;
+  --rail-muted: #7c8492;
+
+  /* Las firmas se guardan con tinta oscura, para que impriman bien sobre papel blanco.
+     Sobre una superficie oscura hay que invertirlas o no se ven. */
+  --signature-filter: none;
+  --signature-surface: #ffffff;
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground: #0f1218;
+    --panel: #171b22;
+    --line: #2b323c;
+    --text: #e9e7e2;
+    --text-muted: #98a1af;
+    --rail: #0b0e13;
+    --rail-text: #d6d9de;
+    --rail-muted: #79818f;
+    --signature-filter: invert(1);
+    --signature-surface: #12161d;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --ground: #0f1218;
+  --panel: #171b22;
+  --line: #2b323c;
+  --text: #e9e7e2;
+  --text-muted: #98a1af;
+  --rail: #0b0e13;
+  --rail-text: #d6d9de;
+  --rail-muted: #79818f;
+  --signature-filter: invert(1);
+  --signature-surface: #12161d;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--font-display);
+  letter-spacing: -0.015em;
+  margin: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* --- Elemento firma: el identificador estampado --- */
+.tag {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  padding: 1px 0 1px 7px;
+  border-left: 3px solid var(--brand);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.tag-quiet { border-left-color: var(--line); color: var(--text-muted); }
+
+/* --- Ojal / eyebrow --- */
+.eyebrow {
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* --- Superficies --- */
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+
+.rule { border-color: var(--line); }
+
+/* --- Tablas de datos: reglas finas, sin esquinas redondeadas en celdas --- */
+.grid-table { width: 100%; border-collapse: collapse; }
+.grid-table thead th {
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.grid-table tbody td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+.grid-table tbody tr:hover { background: color-mix(in oklab, var(--brand) 5%, transparent); }
+.grid-table tbody tr:last-child td { border-bottom: 0; }
+
+/* --- Carril de custodia: la cadena de tenencias de un equipo --- */
+.custody-rail { position: relative; padding-left: 26px; }
+.custody-rail::before {
+  content: "";
+  position: absolute;
+  left: 7px; top: 6px; bottom: 6px;
+  width: 2px;
+  background: var(--line);
+}
+.custody-node { position: relative; }
+.custody-node::before {
+  content: "";
+  position: absolute;
+  left: -24px; top: 7px;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 2px solid var(--brand);
+}
+.custody-node[data-state="closed"]::before { border-color: var(--line); }
+
+@keyframes custody-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.custody-node { animation: custody-in 260ms ease-out backwards; }
+
+/* --- Barras de ranking: magnitud, un solo tono --- */
+.rank-bar {
+  height: 8px;
+  border-radius: 0 4px 4px 0;
+  background: var(--brand);
+}
+
+/* Rúbrica guardada: se invierte en modo oscuro para que el trazo siga siendo visible. */
+.signature-ink { filter: var(--signature-filter); }
+
+input, select, textarea, button { font: inherit; color: inherit; }
+
+::placeholder { color: var(--text-muted); opacity: 1; }

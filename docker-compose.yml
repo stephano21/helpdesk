@@ -1,0 +1,72 @@
+name: helpdesk
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: helpdesk-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-helpdesk}
+      POSTGRES_USER: ${POSTGRES_USER:-helpdesk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-helpdesk}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-helpdesk} -d ${POSTGRES_DB:-helpdesk}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: src/Helpdesk.Api/Dockerfile
+    container_name: helpdesk-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ConnectionStrings__Default: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-helpdesk};Username=${POSTGRES_USER:-helpdesk};Password=${POSTGRES_PASSWORD:-helpdesk}"
+      Jwt__Key: ${JWT_KEY:?Defina JWT_KEY en el archivo .env}
+      Jwt__Issuer: helpdesk-api
+      Jwt__Audience: helpdesk-web
+      App__EncryptionKey: ${ENCRYPTION_KEY:?Defina ENCRYPTION_KEY en el archivo .env}
+      App__AdminEmail: ${ADMIN_EMAIL:-admin@icargy.local}
+      App__AdminPassword: ${ADMIN_PASSWORD:?Defina ADMIN_PASSWORD en el archivo .env}
+      App__PublicWebUrl: ${PUBLIC_WEB_URL:-http://localhost:3000}
+      App__PublicApiUrl: ${PUBLIC_API_URL:-http://localhost:8080}
+      App__EnableSwagger: ${ENABLE_SWAGGER:-true}
+      Storage__Provider: ${STORAGE_PROVIDER:-Local}
+      Storage__RootPath: /app/storage
+      Storage__S3__Bucket: ${S3_BUCKET:-}
+      Storage__S3__Region: ${S3_REGION:-us-east-1}
+      Storage__S3__KeyPrefix: ${S3_KEY_PREFIX:-Helpdesk}
+      Storage__S3__AccessKeyId: ${S3_ACCESS_KEY_ID:-}
+      Storage__S3__SecretAccessKey: ${S3_SECRET_ACCESS_KEY:-}
+      Cors__Origins__0: ${PUBLIC_WEB_URL:-http://localhost:3000}
+      Cors__Origins__1: http://localhost:5173
+    ports:
+      - "${API_PORT:-8080}:8080"
+    volumes:
+      - storage-data:/app/storage
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-/api}
+    container_name: helpdesk-web
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "${WEB_PORT:-3000}:80"
+
+volumes:
+  postgres-data:
+  storage-data:

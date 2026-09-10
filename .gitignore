@@ -1,0 +1,27 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+
+# Node
+node_modules/
+dist/
+.vite/
+
+# Entorno y datos
+.env
+backend/src/Helpdesk.Api/storage/
+storage/
+
+# Editores
+.vs/
+.idea/
+.DS_Store
+
+# Artefactos del sistema y del compilador
+.DS_Store
+*.tsbuildinfo
+
+# Respaldos: nunca al repositorio
+backups/

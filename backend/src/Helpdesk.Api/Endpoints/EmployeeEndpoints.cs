@@ -1,0 +1,277 @@
+using System.Linq.Expressions;
+using Helpdesk.Api.Auth;
+using Helpdesk.Api.Common;
+using Helpdesk.Api.Contracts;
+using Helpdesk.Domain.Entities;
+using Helpdesk.Domain.Enums;
+using Helpdesk.Domain.Abstractions;
+using Helpdesk.Infrastructure.Persistence;
+using Helpdesk.Infrastructure.Services;
+using Microsoft.EntityFrameworkCore;
+
+namespace Helpdesk.Api.Endpoints;
+
+public static class EmployeeEndpoints
+{
+    public static void MapEmployeeEndpoints(this IEndpointRouteBuilder app)
+    {
+        var group = app.MapGroup("/api/employees").WithTags("Empleados").RequireAuthorization(Policies.Technician);
+
+        group.MapGet("/", ListAsync);
+        group.MapGet("/{id:guid}", GetAsync);
+        group.MapPost("/", CreateAsync);
+        group.MapPut("/{id:guid}", UpdateAsync);
+        group.MapDelete("/{id:guid}", DeleteAsync).RequireAuthorization(Policies.CompanyAdmin);
+        group.MapGet("/{id:guid}/assets", GetAssetsAsync);
+        group.MapPost("/{id:guid}/portal-access", GrantPortalAccessAsync).RequireAuthorization(Policies.CompanyAdmin);
+        group.MapDelete("/{id:guid}/portal-access", RevokePortalAccessAsync).RequireAuthorization(Policies.CompanyAdmin);
+    }
+
+    private static async Task<IResult> ListAsync(
+        HelpdeskDbContext db, string? search, EmployeeStatus? status, int? page, int? pageSize, CancellationToken ct)
+    {
+        var (currentPage, size) = Paging.Normalize(page, pageSize);
+        var query = db.Employees.AsNoTracking();
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = $"%{search.Trim()}%";
+            query = query.Where(e =>
+                EF.Functions.ILike(e.FullName, term) ||
+                (e.Email != null && EF.Functions.ILike(e.Email, term)) ||
+                (e.DocumentId != null && EF.Functions.ILike(e.DocumentId, term)) ||
+                (e.Department != null && EF.Functions.ILike(e.Department, term)));
+        }
+
+        if (status is { } value) query = query.Where(e => e.Status == value);
+
+        var total = await query.CountAsync(ct);
+        var items = await query
+            .OrderBy(e => e.FullName)
+            .Skip((currentPage - 1) * size)
+            .Take(size)
+            .Select(Project(db))
+            .ToListAsync(ct);
+
+        return TypedResults.Ok(new PagedResult<EmployeeDto>(items, total, currentPage, size));
+    }
+
+    private static async Task<IResult> GetAsync(Guid id, HelpdeskDbContext db, CancellationToken ct)
+    {
+        var employee = await db.Employees.AsNoTracking()
+            .Where(e => e.Id == id)
+            .Select(Project(db))
+            .FirstOrDefaultAsync(ct);
+
+        return employee is null ? TypedResults.NotFound() : TypedResults.Ok(employee);
+    }
+
+    private static async Task<IResult> CreateAsync(UpsertEmployeeRequest request, HelpdeskDbContext db, CancellationToken ct)
+    {
+        var employee = new Employee();
+        Apply(employee, request);
+        db.Employees.Add(employee);
+        await db.SaveChangesAsync(ct);
+        return TypedResults.Created($"/api/employees/{employee.Id}", new { employee.Id });
+    }
+
+    private static async Task<IResult> UpdateAsync(Guid id, UpsertEmployeeRequest request, HelpdeskDbContext db, CancellationToken ct)
+    {
+        var employee = await db.Employees.FirstOrDefaultAsync(e => e.Id == id, ct);
+        if (employee is null) return TypedResults.NotFound();
+
+        if (string.IsNullOrWhiteSpace(request.FullName))
+            return TypedResults.Problem("El nombre es obligatorio.", statusCode: 400);
+
+        if (request.TerminationDate is { } end && request.HireDate is { } start && end < start)
+            return TypedResults.Problem("La fecha de salida no puede ser anterior a la de ingreso.", statusCode: 400);
+
+        Apply(employee, request);
+        await db.SaveChangesAsync(ct);
+        return TypedResults.NoContent();
+    }
+
+    /// <summary>Baja lógica. Se bloquea si el empleado aún tiene equipos en su poder.</summary>
+    private static async Task<IResult> DeleteAsync(Guid id, HelpdeskDbContext db, CancellationToken ct)
+    {
+        var employee = await db.Employees.Include(e => e.Assignments).FirstOrDefaultAsync(e => e.Id == id, ct);
+        if (employee is null) return TypedResults.NotFound();
+
+        if (employee.Assignments.Any(a => a.Status == AssignmentStatus.Active))
+            return TypedResults.Problem(
+                "No se puede eliminar: el empleado tiene equipos asignados. Registre primero el acta de devolución.",
+                statusCode: 400);
+
+        employee.DeletedAt = DateTimeOffset.UtcNow;
+        employee.Status = EmployeeStatus.Inactive;
+        await db.SaveChangesAsync(ct);
+        return TypedResults.NoContent();
+    }
+
+    /// <summary>Equipos de la persona. Por defecto sólo los vigentes; con includeHistory=true, también los devueltos.</summary>
+    /// <summary>
+    /// Da acceso al sistema a una persona ya registrada. La persona y la cuenta son cosas
+    /// distintas —una recibe equipos y firma actas, la otra inicia sesión— y esto las une, de modo
+    /// que su portal muestre sus propios equipos y tickets. Si ya existe una cuenta con ese correo,
+    /// se enlaza en vez de crear otra.
+    /// </summary>
+    private static async Task<IResult> GrantPortalAccessAsync(
+        Guid id, GrantPortalAccessRequest request, HttpContext http, HelpdeskDbContext db,
+        IPasswordHasher hasher, ITenantContext tenant, CancellationToken ct)
+    {
+        var companyId = http.User.CompanyId();
+
+        var employee = await db.Employees.FirstOrDefaultAsync(e => e.Id == id, ct);
+        if (employee is null) return TypedResults.NotFound();
+
+        if (employee.UserId is not null)
+            return TypedResults.Problem("Esta persona ya tiene acceso al sistema.", statusCode: 400);
+
+        var email = (request.Email ?? employee.Email)?.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(email))
+            return TypedResults.Problem(
+                "Indique el correo con el que entrará; la ficha de la persona no tiene uno.", statusCode: 400);
+
+        tenant.SetBypass(true);
+        var user = await db.Users.Include(u => u.Companies).FirstOrDefaultAsync(u => u.Email == email, ct);
+        var creada = user is null;
+
+        if (creada)
+        {
+            if (string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 10)
+                return TypedResults.Problem("La contraseña temporal debe tener al menos 10 caracteres.", statusCode: 400);
+
+            user = new User
+            {
+                Email = email,
+                FullName = employee.FullName,
+                Phone = employee.Phone,
+                PasswordHash = hasher.Hash(request.Password),
+                MustChangePassword = true,
+            };
+            db.Users.Add(user);
+            await db.SaveChangesAsync(ct);
+        }
+        else
+        {
+            if (await db.Employees.AnyAsync(e => e.UserId == user!.Id, ct))
+                return TypedResults.Problem(
+                    $"La cuenta {email} ya está vinculada a otra persona.", statusCode: 400);
+
+            // Se pudo haber desactivado al quitarle el acceso antes; devolverlo debe dejarla usable.
+            user!.IsActive = true;
+            if (!string.IsNullOrWhiteSpace(request.Password))
+            {
+                if (request.Password.Length < 10)
+                    return TypedResults.Problem(
+                        "La contraseña temporal debe tener al menos 10 caracteres.", statusCode: 400);
+                user.PasswordHash = hasher.Hash(request.Password);
+                user.MustChangePassword = true;
+            }
+        }
+
+        if (user!.Companies.All(uc => uc.CompanyId != companyId))
+        {
+            db.UserCompanies.Add(new UserCompany
+            {
+                UserId = user.Id,
+                CompanyId = companyId,
+                Role = request.Role,
+                IsDefault = user.Companies.Count == 0,
+            });
+        }
+
+        employee.UserId = user.Id;
+        await db.SaveChangesAsync(ct);
+        tenant.SetBypass(false);
+
+        return TypedResults.Ok(new { userId = user.Id, email, cuentaCreada = creada });
+    }
+
+    /// <summary>
+    /// Quita el acceso al sistema sin borrar a la persona: su ficha, sus equipos y sus actas
+    /// quedan intactos. La cuenta se desactiva y se cierran sus sesiones.
+    /// </summary>
+    private static async Task<IResult> RevokePortalAccessAsync(
+        Guid id, HelpdeskDbContext db, ITenantContext tenant, CancellationToken ct)
+    {
+        var employee = await db.Employees.FirstOrDefaultAsync(e => e.Id == id, ct);
+        if (employee is null) return TypedResults.NotFound();
+        if (employee.UserId is not { } userId)
+            return TypedResults.Problem("Esta persona no tiene acceso al sistema.", statusCode: 400);
+
+        tenant.SetBypass(true);
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
+        if (user is not null && !user.IsSuperAdmin)
+        {
+            user.IsActive = false;
+            var sesiones = await db.RefreshTokens.Where(t => t.UserId == userId && t.RevokedAt == null).ToListAsync(ct);
+            foreach (var sesion in sesiones) sesion.RevokedAt = DateTimeOffset.UtcNow;
+        }
+
+        employee.UserId = null;
+        await db.SaveChangesAsync(ct);
+        tenant.SetBypass(false);
+
+        return TypedResults.NoContent();
+    }
+
+    private static void Apply(Employee employee, UpsertEmployeeRequest request)
+    {
+        employee.FullName = request.FullName.Trim();
+        employee.Code = Clean(request.Code);
+        employee.DocumentId = Clean(request.DocumentId);
+        employee.Position = Clean(request.Position);
+        employee.Department = Clean(request.Department);
+        employee.Email = Clean(request.Email)?.ToLowerInvariant();
+        employee.Phone = Clean(request.Phone);
+        employee.Location = Clean(request.Location);
+        employee.Status = request.Status;
+        employee.HireDate = request.HireDate;
+        employee.TerminationDate = request.TerminationDate;
+    }
+
+    /// <summary>Un campo que se deja vacío en el formulario se guarda como nulo, no como cadena vacía.</summary>
+    private static string? Clean(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    /// <summary>
+    /// Proyección compartida por el listado y el detalle. Recibe el contexto porque cuenta
+    /// tickets abiertos, que no cuelgan de la navegación del empleado.
+    /// </summary>
+    private static Expression<Func<Employee, EmployeeDto>> Project(HelpdeskDbContext db) => e => new EmployeeDto(
+        e.Id, e.FullName, e.Code, e.DocumentId, e.Position, e.Department, e.Email, e.Phone,
+        e.Location, e.Status, e.HireDate, e.TerminationDate,
+        e.UserId, e.User != null ? e.User.Email : null,
+        e.Assignments.Count(a => a.Status == AssignmentStatus.Active),
+        db.Tickets.Count(t => t.RequesterEmployeeId == e.Id &&
+                              t.Status != TicketStatus.Closed && t.Status != TicketStatus.Cancelled));
+
+    private static async Task<IResult> GetAssetsAsync(Guid id, HelpdeskDbContext db, bool? includeHistory, CancellationToken ct)
+    {
+        var query = db.AssetAssignments.AsNoTracking().Where(a => a.EmployeeId == id);
+        if (includeHistory != true) query = query.Where(a => a.Status == AssignmentStatus.Active);
+
+        var items = await query
+            .OrderByDescending(a => a.AssignedAt)
+            .Select(a => new AssignmentDto(
+                a.Id, a.AssetId, a.Asset.AssetTag, a.Asset.Name, a.Asset.Category.Name,
+                a.EmployeeId, a.Employee.FullName, a.AssignedAt, a.ExpectedReturnAt, a.ReturnedAt,
+                a.Status, a.ConditionOnDelivery, a.ConditionOnReturn,
+                a.DeliveryActa != null ? a.DeliveryActa.Number : null, a.DeliveryActaId,
+                a.ReturnActa != null ? a.ReturnActa.Number : null, a.ReturnActaId, a.Notes))
+            .ToListAsync(ct);
+
+        return TypedResults.Ok(items);
+    }
+}
+
+
+/// <summary>
+/// Alta de acceso al sistema para una persona ya registrada. Si no se indica correo se usa el de
+/// su ficha; la contraseña sólo hace falta cuando la cuenta no existe todavía.
+/// </summary>
+public record GrantPortalAccessRequest(
+    string? Email = null,
+    string? Password = null,
+    CompanyRole Role = CompanyRole.Employee);
