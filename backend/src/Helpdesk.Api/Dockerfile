@@ -17,8 +17,20 @@ WORKDIR /app
 
 # libfontconfig1 y libfreetype6 los necesitan SkiaSharp y QuestPDF para componer el PDF
 # de las actas y para recortar las firmas manuscritas.
+#
+# pg_dump viene del repositorio de PostgreSQL y no del de Ubuntu: Ubuntu 24.04 trae la 16 y
+# pg_dump se niega a volcar una base más nueva que él, que aquí es la 17.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libfontconfig1 libfreetype6 fonts-liberation curl \
+    && apt-get install -y --no-install-recommends \
+        libfontconfig1 libfreetype6 fonts-liberation curl ca-certificates gnupg \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+        -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-17 \
+    && apt-get purge -y gnupg && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /app/publish .

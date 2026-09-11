@@ -128,3 +128,15 @@ export const credentialKindLabel: Record<import('./types').CredentialKind, strin
   RecoveryCodes: 'Códigos de recuperación',
   Other: 'Otro',
 }
+
+/** Tamaño legible: 122566 -> «120 KB». */
+export const formatBytes = (value?: number | null) => {
+  if (value == null) return '—'
+  if (value < 1024) return `${value} B`
+  const unidades = ['KB', 'MB', 'GB', 'TB']
+  let n = value / 1024
+  let i = 0
+  while (n >= 1024 && i < unidades.length - 1) { n /= 1024; i += 1 }
+  return `${n < 10 ? n.toFixed(1) : Math.round(n)} ${unidades[i]}`
+}
+

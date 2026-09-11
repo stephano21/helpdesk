@@ -133,3 +133,13 @@ public enum WebhookEventType
     ActaIssued = 9,
     ActaSigned = 10
 }
+
+/// <summary>Estado de un respaldo de la base.</summary>
+public enum BackupStatus
+{
+    /// <summary>Se está generando; el archivo todavía no existe.</summary>
+    Running = 0,
+    Completed = 1,
+    Failed = 2
+}
+

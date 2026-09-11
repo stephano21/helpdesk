@@ -189,3 +189,22 @@ dotnet ef migrations add <Nombre> -p src/Helpdesk.Infrastructure -s src/Helpdesk
 - Las pruebas que crean equipos deben devolver `number_sequences` de scope `asset:%` a su valor
   real al limpiar; si no, dejan huecos en la numeración de verdad.
 
+## Respaldos de la base
+
+- Se piden desde Configuración → Respaldos (sólo superadmin: el volcado trae TODAS las empresas,
+  los hashes de contraseña y las credenciales del inventario).
+- `pg_dump` vive en la imagen de la API y viene del repositorio PGDG, no del de Ubuntu: Ubuntu
+  24.04 trae la 16 y pg_dump se niega a volcar una base más nueva que él (la nuestra es 17).
+- El servicio es SINGLETON y abre su propio ámbito (`IServiceScopeFactory`): el trabajo sigue
+  después de que la petición HTTP termina, así que no puede depender de un DbContext scoped.
+- El archivo se sube CIFRADO con `BackupCipher` (AES-GCM por bloques de 1 MiB, marca CSTDBK01).
+  Es lo que hace tolerable guardarlo en un bucket con `PublicReadGetObject`: comprobado que la URL
+  responde 200 sin credenciales y que lo que entrega no tiene un solo dato legible.
+- Restaurar exige `ENCRYPTION_KEY`. Al descargar desde la interfaz sale ya descifrado y listo para
+  `pg_restore`; el archivo del almacén por sí solo no sirve sin la clave.
+- Sólo un respaldo a la vez: dos volcados simultáneos sólo compiten por la base.
+- Eliminar un respaldo SÍ borra el objeto del almacén (es el punto de eliminarlo) pero conserva la
+  fila como constancia de que existió y de quién lo quitó.
+- `respaldar.sh` sigue siendo el respaldo completo (base + archivos + plantilla del .env); la
+  pantalla cubre sólo la base, que es lo que se pide a diario.
+

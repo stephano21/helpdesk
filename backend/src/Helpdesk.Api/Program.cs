@@ -153,6 +153,7 @@ app.MapAssetEndpoints();
 app.MapActaEndpoints();
 app.MapSignatureEndpoints();
 app.MapDigitalAssetEndpoints();
+app.MapBackupEndpoints();
 app.MapTicketEndpoints();
 app.MapDashboardEndpoints();
 app.MapIntegrationEndpoints();

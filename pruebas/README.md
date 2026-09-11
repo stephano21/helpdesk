@@ -10,6 +10,7 @@ python3 pruebas/firma_por_parte.py       # quitar la firma de una sola parte
 python3 pruebas/vinculo_persona_cuenta.py  # ficha y cuenta de la misma persona
 python3 pruebas/papelera_inventario.py   # inactivar y restaurar en el inventario digital
 python3 pruebas/etiquetas_automaticas.py # etiquetas y códigos que pone el sistema
+python3 pruebas/respaldo_base.py         # respaldo, cifrado y restauración real
 ```
 
 Variables opcionales: `WEB_URL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`.

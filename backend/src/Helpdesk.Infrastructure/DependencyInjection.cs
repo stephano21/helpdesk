@@ -53,6 +53,10 @@ public static class DependencyInjection
         services.AddScoped<ITicketService, TicketService>();
         services.AddScoped<DatabaseSeeder>();
 
+        // El respaldo sobrevive a la petición que lo pide, así que el servicio no puede ser scoped:
+        // abre su propio ámbito para trabajar en segundo plano.
+        services.AddSingleton<IDatabaseBackupService, DatabaseBackupService>();
+
         services.AddHttpClient("webhooks", client => client.Timeout = TimeSpan.FromSeconds(15));
 
         services.AddHostedService<WebhookDeliveryWorker>();

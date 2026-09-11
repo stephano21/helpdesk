@@ -8,9 +8,10 @@ import { Badge, Button, ErrorNote, Field, Input, Loading, PageHeader, Panel, Tex
 import { Combobox, optionsFrom } from '../components/Combobox'
 import { SignatureManager } from '../components/SignaturePicker'
 import { AssetCategoryManager } from '../components/AssetCategoryManager'
+import { BackupManager } from '../components/BackupManager'
 import { useAuth } from '../lib/auth'
 
-type Tab = 'empresa' | 'acta' | 'firmas' | 'usuarios' | 'colas' | 'tipos' | 'empresas'
+type Tab = 'empresa' | 'acta' | 'firmas' | 'usuarios' | 'colas' | 'tipos' | 'empresas' | 'respaldos'
 
 export default function SettingsPage() {
   const { session } = useAuth()
@@ -25,7 +26,11 @@ export default function SettingsPage() {
     { key: 'colas', label: 'Colas y SLA' },
     { key: 'tipos', label: 'Tipos de equipo' },
     // Sólo el superadministrador ve el grupo completo y puede dar de alta empresas nuevas.
-    ...(isSuperAdmin ? [{ key: 'empresas' as Tab, label: 'Todas las empresas' }] : []),
+    ...(isSuperAdmin
+      ? [{ key: 'empresas' as Tab, label: 'Todas las empresas' },
+         // El volcado abarca a todo el grupo, por eso vive con lo demás del superadministrador.
+         { key: 'respaldos' as Tab, label: 'Respaldos' }]
+      : []),
   ]
 
   return (
@@ -62,6 +67,7 @@ export default function SettingsPage() {
       {tab === 'colas' && <QueuesSection />}
       {tab === 'tipos' && <Panel title="Catálogo de tipos de equipo"><AssetCategoryManager /></Panel>}
       {tab === 'empresas' && <CompaniesSection />}
+      {tab === 'respaldos' && <BackupManager />}
     </>
   )
 }

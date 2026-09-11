@@ -603,3 +603,26 @@ export interface DeletedCredential {
   deletedAt: string
 }
 
+export interface BackupRun {
+  id: string
+  status: 'Running' | 'Completed' | 'Failed'
+  fileName: string
+  startedAt: string
+  finishedAt: string | null
+  sizeBytes: number | null
+  tableCount: number | null
+  isEncrypted: boolean
+  error: string | null
+  requestedByName: string | null
+  available: boolean
+  deletedAt: string | null
+}
+
+export interface BackupStatus {
+  canBackup: boolean
+  tool: string
+  storage: string
+  running: boolean
+  lastCompletedAt: string | null
+}
+

@@ -46,6 +46,7 @@ public class HelpdeskDbContext(DbContextOptions<HelpdeskDbContext> options, ITen
     public DbSet<DigitalAsset> DigitalAssets => Set<DigitalAsset>();
     public DbSet<DigitalAssetCredential> DigitalAssetCredentials => Set<DigitalAssetCredential>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<BackupRun> BackupRuns => Set<BackupRun>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {

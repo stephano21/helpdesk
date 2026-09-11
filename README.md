@@ -416,6 +416,23 @@ Después, `docker compose up -d --build api` y verifique con el diagnóstico de 
 Dos cosas guardan estado: la base de datos y los archivos (PDF de actas, firmas, logos y
 adjuntos). Un respaldo sólo de la base perdería los documentos, así que hay que llevarse ambos.
 
+### Desde el sistema
+
+**Configuración → Respaldos** genera un volcado de la base a pedido y lo guarda en el almacén
+configurado (el bucket, si está en S3). Sólo lo ve el superadministrador, porque el volcado incluye
+a todas las empresas, los hashes de contraseña y las credenciales del inventario digital.
+
+El archivo se sube **cifrado con `App:EncryptionKey`**, lo que importa porque el bucket es de
+lectura pública: quien dé con la URL descarga algo ilegible. Al descargarlo desde la pantalla sale
+ya descifrado y listo para `pg_restore`; el objeto del almacén, por sí solo, no sirve sin la clave.
+
+```bash
+pg_restore -U helpdesk -d helpdesk --clean --if-exists custodia-2026-09-11_0036.dump
+```
+
+Esta pantalla cubre la base, que es lo que se pide a diario. Para llevarse **también los archivos**
+sigue estando `respaldar.sh`.
+
 `respaldar.sh` copia el **volumen local**. Con `STORAGE_PROVIDER=S3` los archivos viven en el
 bucket, así que el respaldo de esa parte es responsabilidad de AWS (active versionado en el bucket)
 o de un `aws s3 sync s3://icargy-storage/Helpdesk/ ./respaldo-archivos/` en su rutina.

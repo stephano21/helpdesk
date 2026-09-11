@@ -112,3 +112,18 @@ public class SavedSignatureConfig : IEntityTypeConfiguration<SavedSignature>
         e.HasOne(x => x.OwnerUser).WithMany().HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.SetNull);
     }
 }
+
+public class BackupRunConfig : IEntityTypeConfiguration<BackupRun>
+{
+    public void Configure(EntityTypeBuilder<BackupRun> e)
+    {
+        e.ToTable("backup_runs");
+        e.Property(x => x.FileName).HasMaxLength(160).IsRequired();
+        e.Property(x => x.StoragePath).HasMaxLength(500);
+        e.Property(x => x.RequestedByName).HasMaxLength(160);
+        e.Property(x => x.Error).HasMaxLength(500);
+        e.HasIndex(x => x.StartedAt);
+        e.HasIndex(x => x.Status);
+    }
+}
+
