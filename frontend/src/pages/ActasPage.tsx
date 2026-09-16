@@ -98,7 +98,14 @@ export default function ActasPage() {
                     <td><Link to={`/actas/${acta.id}`}><Tag>{acta.number}</Tag></Link></td>
                     <td>{actaTypeLabel[acta.type]}</td>
                     <td>{acta.emitterName}</td>
-                    <td>{acta.receiverName}</td>
+                    <td>
+                      {acta.receiverName}
+                      {acta.locationName && (
+                        <span className="block text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                          por {acta.locationName}
+                        </span>
+                      )}
+                    </td>
                     <td>{formatDate(acta.actaDate)}</td>
                     <td className="text-right tabular-nums">{acta.itemCount}</td>
                     <td>

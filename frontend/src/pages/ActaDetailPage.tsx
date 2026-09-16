@@ -165,6 +165,17 @@ export default function ActaDetailPage() {
                 onQuitar={() => removeSignature.mutate(false)}
               />
             </div>
+
+            {/* Sin esta línea el acta parecería decir que alguien se llevó el televisor a su casa. */}
+            {doc.locationName && (
+              <p className="border-t px-4 py-3 text-[13px]" style={{ borderColor: 'var(--line)' }}>
+                <span className="eyebrow">Custodia de área</span>
+                <span className="mt-1 block" style={{ color: 'var(--text-muted)' }}>
+                  Los equipos quedan en servicio en <strong style={{ color: 'var(--text)' }}>{doc.locationName}</strong>.
+                  Quien firma lo hace como responsable del área, no a título personal.
+                </span>
+              </p>
+            )}
           </Panel>
 
           <Panel title={`Equipos (${doc.items.length})`}>

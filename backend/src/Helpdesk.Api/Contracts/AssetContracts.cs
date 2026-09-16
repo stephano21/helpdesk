@@ -7,10 +7,18 @@ public record AssetDto(
     string? Brand, string? Model, string? SerialNumber, string? Characteristics, string? Storage,
     AssetCondition Condition, AssetStatus Status, DateOnly? PurchaseDate, decimal? PurchaseCost,
     string Currency, string? SupplierName, string? InvoiceNumber, DateOnly? WarrantyUntil,
-    string? Location, string? Notes, AssignmentSummary? CurrentAssignment);
+    Guid? LocationId, string? LocationName, string? Notes, AssignmentSummary? CurrentAssignment);
 
+/// <summary>
+/// Tenencia vigente de un equipo. El custodio es una persona o una ubicación —nunca los dos—, así
+/// que ambos pares de campos son opcionales y <paramref name="CustodianName"/> trae ya resuelto el
+/// nombre que corresponde pintar.
+/// </summary>
 public record AssignmentSummary(
-    Guid AssignmentId, Guid EmployeeId, string EmployeeName, string? EmployeePosition,
+    Guid AssignmentId, CustodyKind Kind,
+    Guid? EmployeeId, string? EmployeeName, string? EmployeePosition,
+    Guid? LocationId, string? LocationName,
+    string CustodianName,
     DateTimeOffset AssignedAt, DateTimeOffset? ExpectedReturnAt, string? DeliveryActaNumber, Guid? DeliveryActaId);
 
 /// <summary>
@@ -22,7 +30,7 @@ public record UpsertAssetRequest(
     string? Characteristics, string? Storage, AssetCondition Condition = AssetCondition.Good,
     AssetStatus Status = AssetStatus.Available, DateOnly? PurchaseDate = null, decimal? PurchaseCost = null,
     string Currency = "USD", string? SupplierName = null, string? InvoiceNumber = null,
-    DateOnly? WarrantyUntil = null, string? Location = null, string? Notes = null,
+    DateOnly? WarrantyUntil = null, Guid? LocationId = null, string? Notes = null,
     string? MacAddress = null, string? ImeiOrPhoneNumber = null);
 
 public record AssetHistoryEntry(
@@ -31,7 +39,11 @@ public record AssetHistoryEntry(
 
 public record AssignmentDto(
     Guid Id, Guid AssetId, string AssetTag, string AssetName, string CategoryName,
-    Guid EmployeeId, string EmployeeName, DateTimeOffset AssignedAt, DateTimeOffset? ExpectedReturnAt,
+    CustodyKind Kind,
+    Guid? EmployeeId, string? EmployeeName,
+    Guid? LocationId, string? LocationName,
+    string CustodianName,
+    DateTimeOffset AssignedAt, DateTimeOffset? ExpectedReturnAt,
     DateTimeOffset? ReturnedAt, AssignmentStatus Status, AssetCondition ConditionOnDelivery,
     AssetCondition? ConditionOnReturn, string? DeliveryActaNumber, Guid? DeliveryActaId,
     string? ReturnActaNumber, Guid? ReturnActaId, string? Notes);

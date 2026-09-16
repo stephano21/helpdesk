@@ -6,9 +6,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Helpdesk.Infrastructure.Services;
 
-/// <summary>Datos de entrada para emitir un acta de entrega.</summary>
+/// <summary>
+/// Datos de entrada para emitir un acta de entrega. Recibe una persona —custodia personal— o una
+/// ubicación —custodia de área, que firma su responsable—; exactamente uno de los dos.
+/// </summary>
 public record DeliveryActaRequest(
-    Guid ReceiverEmployeeId,
+    Guid? ReceiverEmployeeId,
     IReadOnlyList<Guid> AssetIds,
     DateOnly? ActaDate = null,
     string? City = null,
@@ -18,11 +21,13 @@ public record DeliveryActaRequest(
     DateTimeOffset? ExpectedReturnAt = null,
     bool IssueImmediately = true,
     /// <summary>Datos de un acta anterior al sistema; null para una entrega normal.</summary>
-    LegacyActaInfo? Legacy = null);
+    LegacyActaInfo? Legacy = null,
+    /// <summary>Ubicación que recibe, en lugar de una persona. Excluyente con ReceiverEmployeeId.</summary>
+    Guid? LocationId = null);
 
 /// <summary>Datos de entrada para emitir un acta de devolución. Las condiciones son por asignación.</summary>
 public record ReturnActaRequest(
-    Guid EmployeeId,
+    Guid? EmployeeId,
     IReadOnlyList<ReturnActaLine> Lines,
     DateOnly? ActaDate = null,
     string? City = null,
@@ -31,7 +36,9 @@ public record ReturnActaRequest(
     string? ReceiverPosition = null,
     bool IssueImmediately = true,
     /// <summary>Datos de un acta anterior al sistema; null para una devolución normal.</summary>
-    LegacyActaInfo? Legacy = null);
+    LegacyActaInfo? Legacy = null,
+    /// <summary>Ubicación que devuelve, en lugar de una persona. Excluyente con EmployeeId.</summary>
+    Guid? LocationId = null);
 
 public record ReturnActaLine(Guid AssignmentId, AssetCondition ConditionOnReturn, AssetStatus NewStatus = AssetStatus.Available, string? Notes = null);
 
@@ -92,8 +99,7 @@ public class ActaService(
             throw new InvalidOperationException("El acta debe incluir al menos un equipo.");
 
         var company = await GetCompanyAsync(companyId, ct);
-        var employee = await db.Employees.FirstOrDefaultAsync(e => e.Id == request.ReceiverEmployeeId, ct)
-            ?? throw new InvalidOperationException("El empleado receptor no existe en esta empresa.");
+        var party = await ResolvePartyAsync(request.ReceiverEmployeeId, request.LocationId, ct);
 
         var assets = await db.Assets
             .Include(a => a.Category)
@@ -103,9 +109,9 @@ public class ActaService(
         if (assets.Count != request.AssetIds.Count)
             throw new InvalidOperationException("Uno o más equipos no existen en esta empresa.");
 
-        var alreadyAssigned = assets.Where(a => a.Status == AssetStatus.Assigned).Select(a => a.AssetTag).ToList();
-        if (alreadyAssigned.Count > 0)
-            throw new InvalidOperationException($"Equipos ya asignados, primero registre su devolución: {string.Join(", ", alreadyAssigned)}");
+        var alreadyHeld = assets.Where(a => IsHeld(a.Status)).Select(a => a.AssetTag).ToList();
+        if (alreadyHeld.Count > 0)
+            throw new InvalidOperationException($"Equipos ya bajo custodia, primero registre su devolución o retiro de servicio: {string.Join(", ", alreadyHeld)}");
 
         var actaDate = request.ActaDate ?? DateOnly.FromDateTime(DateTime.Today);
         var (number, sequence) = await ResolveNumberAsync(company, ActaType.Delivery, request.Legacy, ct);
@@ -122,9 +128,11 @@ public class ActaService(
             ActaDate = actaDate,
             EmitterName = request.EmitterName ?? company.ItDepartmentName,
             EmitterPosition = request.EmitterPosition ?? "Departamento de TI",
-            ReceiverName = employee.FullName,
-            ReceiverPosition = employee.Position,
-            ReceiverEmployeeId = employee.Id,
+            ReceiverName = party.Name,
+            ReceiverPosition = party.Position,
+            ReceiverEmployeeId = party.SignerId,
+            LocationId = party.Location?.Id,
+            LocationName = party.Location?.Name,
             Observations = request.Observations,
             DeclarationText = company.DeliveryDeclaration,
             Title = company.DeliveryTitle,
@@ -141,7 +149,9 @@ public class ActaService(
             {
                 CompanyId = companyId,
                 AssetId = asset.Id,
-                EmployeeId = employee.Id,
+                EmployeeId = party.Employee?.Id,
+                LocationId = party.Location?.Id,
+                ResponsibleEmployeeId = party.Location is null ? null : party.SignerId,
                 // La tenencia empieza cuando se entregó el equipo, no cuando se registró en el sistema.
                 AssignedAt = handedOverAt,
                 ExpectedReturnAt = request.ExpectedReturnAt,
@@ -151,8 +161,10 @@ public class ActaService(
             };
             db.AssetAssignments.Add(assignment);
 
-            asset.Status = AssetStatus.Assigned;
+            asset.Status = party.Location is null ? AssetStatus.Assigned : AssetStatus.InService;
             asset.CurrentAssignmentId = assignment.Id;
+            // Un equipo en servicio está, por definición, en esa ubicación: la ficha lo refleja sin que nadie lo teclee.
+            if (party.Location is not null) asset.LocationId = party.Location.Id;
 
             acta.Items.Add(new ActaItem
             {
@@ -161,7 +173,7 @@ public class ActaService(
                 AssignmentId = assignment.Id,
                 LineNumber = line++,
                 EmitterLabel = acta.EmitterName,
-                ReceiverLabel = employee.FullName,
+                ReceiverLabel = party.Name,
                 AssetType = asset.Category.Name,
                 Characteristics = BuildCharacteristics(asset),
                 Storage = asset.Storage,
@@ -174,9 +186,11 @@ public class ActaService(
             {
                 CompanyId = companyId,
                 AssetId = asset.Id,
-                Type = AssetEventType.Assigned,
-                Description = $"Asignado a {employee.FullName} mediante acta {number}",
-                EmployeeId = employee.Id,
+                Type = party.Location is null ? AssetEventType.Assigned : AssetEventType.PlacedInService,
+                Description = party.Location is null
+                    ? $"Asignado a {party.Name} mediante acta {number}"
+                    : $"En servicio en {party.Location.Name}, bajo responsabilidad de {party.Name}, mediante acta {number}",
+                EmployeeId = party.SignerId,
                 ActaId = acta.Id,
                 OccurredAt = handedOverAt,
                 PerformedBy = currentUser.FullName
@@ -191,7 +205,10 @@ public class ActaService(
         await webhooks.EnqueueAsync(companyId, WebhookEventType.AssetAssigned, new
         {
             actaNumber = acta.Number,
-            employee = employee.FullName,
+            // "employee" se mantiene con el nombre de quien firma —el responsable, si es de área—
+            // para no romper a quien ya consume este webhook; "location" es el dato nuevo.
+            employee = party.Name,
+            location = party.Location?.Name,
             assets = assets.Select(a => new { a.AssetTag, a.Name, a.SerialNumber })
         }, ct);
         await db.SaveChangesAsync(ct);
@@ -205,17 +222,23 @@ public class ActaService(
             throw new InvalidOperationException("El acta de devolución debe incluir al menos un equipo.");
 
         var company = await GetCompanyAsync(companyId, ct);
-        var employee = await db.Employees.FirstOrDefaultAsync(e => e.Id == request.EmployeeId, ct)
-            ?? throw new InvalidOperationException("El empleado no existe en esta empresa.");
+        var party = await ResolvePartyAsync(request.EmployeeId, request.LocationId, ct);
 
         var assignmentIds = request.Lines.Select(l => l.AssignmentId).ToList();
-        var assignments = await db.AssetAssignments
+        var query = db.AssetAssignments
             .Include(a => a.Asset).ThenInclude(a => a.Category)
-            .Where(a => assignmentIds.Contains(a.Id) && a.EmployeeId == employee.Id)
-            .ToListAsync(ct);
+            .Where(a => assignmentIds.Contains(a.Id));
+
+        query = party.Location is null
+            ? query.Where(a => a.EmployeeId == party.Employee!.Id)
+            : query.Where(a => a.LocationId == party.Location.Id);
+
+        var assignments = await query.ToListAsync(ct);
 
         if (assignments.Count != request.Lines.Count)
-            throw new InvalidOperationException("Una o más asignaciones no existen o no pertenecen a este empleado.");
+            throw new InvalidOperationException(party.Location is null
+                ? "Una o más tenencias no existen o no pertenecen a este empleado."
+                : "Una o más tenencias no existen o no pertenecen a esta ubicación.");
 
         var closed = assignments.Where(a => a.Status != AssignmentStatus.Active).Select(a => a.Asset.AssetTag).ToList();
         if (closed.Count > 0)
@@ -234,9 +257,11 @@ public class ActaService(
             IsLegacy = request.Legacy is not null,
             City = request.City ?? company.City,
             ActaDate = actaDate,
-            EmitterName = employee.FullName,
-            EmitterPosition = employee.Position,
-            EmitterEmployeeId = employee.Id,
+            EmitterName = party.Name,
+            EmitterPosition = party.Position,
+            EmitterEmployeeId = party.SignerId,
+            LocationId = party.Location?.Id,
+            LocationName = party.Location?.Name,
             ReceiverName = request.ReceiverName ?? company.ItDepartmentName,
             ReceiverPosition = request.ReceiverPosition ?? "Departamento de TI",
             Observations = request.Observations,
@@ -270,7 +295,7 @@ public class ActaService(
                 AssetId = asset.Id,
                 AssignmentId = assignment.Id,
                 LineNumber = line++,
-                EmitterLabel = employee.FullName,
+                EmitterLabel = party.Name,
                 ReceiverLabel = acta.ReceiverName,
                 AssetType = asset.Category.Name,
                 Characteristics = BuildCharacteristics(asset),
@@ -284,9 +309,11 @@ public class ActaService(
             {
                 CompanyId = companyId,
                 AssetId = asset.Id,
-                Type = AssetEventType.Returned,
-                Description = $"Devuelto por {employee.FullName} mediante acta {number} en estado {Describe(input.ConditionOnReturn)}",
-                EmployeeId = employee.Id,
+                Type = party.Location is null ? AssetEventType.Returned : AssetEventType.RemovedFromService,
+                Description = party.Location is null
+                    ? $"Devuelto por {party.Name} mediante acta {number} en estado {Describe(input.ConditionOnReturn)}"
+                    : $"Retirado de servicio en {party.Location.Name} mediante acta {number} en estado {Describe(input.ConditionOnReturn)}",
+                EmployeeId = party.SignerId,
                 ActaId = acta.Id,
                 OccurredAt = returnedAt,
                 PerformedBy = currentUser.FullName
@@ -301,7 +328,8 @@ public class ActaService(
         await webhooks.EnqueueAsync(companyId, WebhookEventType.AssetReturned, new
         {
             actaNumber = acta.Number,
-            employee = employee.FullName,
+            employee = party.Name,
+            location = party.Location?.Name,
             assets = assignments.Select(a => new { a.Asset.AssetTag, a.Asset.Name, a.Asset.SerialNumber })
         }, ct);
         await db.SaveChangesAsync(ct);
@@ -370,6 +398,14 @@ public class ActaService(
                     acta.ReceiverName = company.ItDepartmentName;
                 }
             }
+        }
+
+        // La ubicación puede haberse renombrado desde que se emitió; mientras el acta sea editable
+        // vale la pena reflejarlo, igual que se refresca el cargo de la persona.
+        if (acta.LocationId is { } locationId)
+        {
+            var location = await db.Locations.FirstOrDefaultAsync(l => l.Id == locationId, ct);
+            if (location is not null) acta.LocationName = location.Name;
         }
 
         var assetIds = acta.Items.Where(i => i.AssetId is not null).Select(i => i.AssetId!.Value).ToList();
@@ -546,7 +582,9 @@ public class ActaService(
                 assignment.ReturnedAt = null;
                 assignment.ConditionOnReturn = null;
                 assignment.ReturnActaId = null;
-                assignment.Asset.Status = AssetStatus.Assigned;
+                // Reabrir la tenencia la devuelve al estado que tenía: asignada si era de una
+                // persona, en servicio si era de un área.
+                assignment.Asset.Status = assignment.LocationId is null ? AssetStatus.Assigned : AssetStatus.InService;
                 assignment.Asset.CurrentAssignmentId = assignment.Id;
             }
 
@@ -566,6 +604,51 @@ public class ActaService(
         await db.SaveChangesAsync(ct);
         return acta;
     }
+
+    /// <summary>
+    /// La contraparte del departamento de TI en el acta: la persona que se lleva el equipo, o el
+    /// responsable que firma por una ubicación. Guarda ambos vínculos porque el acta necesita un
+    /// nombre y un cargo, y la tenencia necesita saber a cuál de los dos custodios apuntar.
+    /// </summary>
+    private sealed record CustodyParty(Employee? Employee, Location? Location, string Name, string? Position, Guid SignerId);
+
+    /// <summary>
+    /// Resuelve a quién se entrega o quién devuelve. Un acta es alguien firmando, así que una
+    /// ubicación sin responsable no puede tener acta: se le asigna uno, o los equipos se ponen en
+    /// servicio sin acta, que para eso existe esa vía.
+    /// </summary>
+    private async Task<CustodyParty> ResolvePartyAsync(Guid? employeeId, Guid? locationId, CancellationToken ct)
+    {
+        if (employeeId is not null && locationId is not null)
+            throw new InvalidOperationException("Indique una persona o una ubicación, no ambas.");
+
+        if (locationId is { } placeId)
+        {
+            var location = await db.Locations
+                .Include(l => l.ResponsibleEmployee)
+                .FirstOrDefaultAsync(l => l.Id == placeId, ct)
+                ?? throw new InvalidOperationException("La ubicación no existe en esta empresa.");
+
+            var responsible = location.ResponsibleEmployee
+                ?? throw new InvalidOperationException(
+                    $"«{location.Name}» no tiene responsable asignado y el acta necesita quién la firme. " +
+                    "Asígnele un responsable, o ponga los equipos en servicio sin acta.");
+
+            return new CustodyParty(null, location, responsible.FullName, responsible.Position, responsible.Id);
+        }
+
+        if (employeeId is not { } personId)
+            throw new InvalidOperationException("Indique la persona o la ubicación del acta.");
+
+        var employee = await db.Employees.FirstOrDefaultAsync(e => e.Id == personId, ct)
+            ?? throw new InvalidOperationException("El empleado no existe en esta empresa.");
+
+        return new CustodyParty(employee, null, employee.FullName, employee.Position, employee.Id);
+    }
+
+    /// <summary>Un equipo bajo custodia no se puede volver a entregar: da igual si lo tiene una persona o un área.</summary>
+    internal static bool IsHeld(AssetStatus status) =>
+        status is AssetStatus.Assigned or AssetStatus.InService;
 
     private async Task GeneratePdfAsync(Acta acta, Company company, CancellationToken ct)
     {

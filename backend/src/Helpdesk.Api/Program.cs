@@ -150,6 +150,7 @@ app.MapAuthEndpoints();
 app.MapAdminEndpoints();
 app.MapEmployeeEndpoints();
 app.MapAssetEndpoints();
+app.MapLocationEndpoints();
 app.MapActaEndpoints();
 app.MapSignatureEndpoints();
 app.MapDigitalAssetEndpoints();

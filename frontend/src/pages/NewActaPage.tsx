@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
 import { api, errorMessage } from '../lib/api'
-import type { Asset, AssetCondition, AssetStatus, Assignment, Employee, Paged } from '../lib/types'
+import type { Asset, AssetCondition, AssetStatus, Assignment, CustodyKind, Employee, Location, Paged } from '../lib/types'
 import { assetConditionLabel, assetStatusLabel } from '../lib/format'
 import { Badge, Button, EmptyState, ErrorNote, Field, Input, Loading, PageHeader, Panel, Tag, Textarea } from '../components/ui'
 import { Combobox, optionsFrom } from '../components/Combobox'
@@ -16,7 +16,11 @@ export default function NewActaPage() {
   const navigate = useNavigate()
 
   const [mode, setMode] = useState<Mode>(params.get('tipo') === 'devolucion' ? 'devolucion' : 'entrega')
+  // La contraparte del acta es una persona o una ubicación de la oficina. Se elige primero porque
+  // de ello depende qué equipos se listan y quién firma.
+  const [custodyKind, setCustodyKind] = useState<CustodyKind>(params.get('ubicacion') ? 'Location' : 'Employee')
   const [employeeId, setEmployeeId] = useState(params.get('empleado') ?? '')
+  const [locationId, setLocationId] = useState(params.get('ubicacion') ?? '')
   const [actaDate, setActaDate] = useState(new Date().toISOString().slice(0, 10))
   const [observations, setObservations] = useState('')
   const [expectedReturnAt, setExpectedReturnAt] = useState('')
@@ -42,6 +46,15 @@ export default function NewActaPage() {
     queryFn: async () => (await api.get<Paged<Employee>>('/employees', { params: { pageSize: 200, status: 'Active' } })).data.items,
   })
 
+  const locations = useQuery({
+    queryKey: ['locations'],
+    queryFn: async () => (await api.get<Location[]>('/locations')).data,
+  })
+
+  const chosenLocation = locations.data?.find((l) => l.id === locationId)
+  // El custodio elegido, sea quien sea: sirve para saber si ya se puede seguir.
+  const custodianId = custodyKind === 'Location' ? locationId : employeeId
+
   const availableAssets = useQuery({
     queryKey: ['assets-available'],
     queryFn: async () => (await api.get<Paged<Asset>>('/assets', { params: { status: 'Available', pageSize: 200 } })).data.items,
@@ -49,9 +62,11 @@ export default function NewActaPage() {
   })
 
   const heldAssets = useQuery({
-    queryKey: ['employee-active-assets', employeeId],
-    queryFn: async () => (await api.get<Assignment[]>(`/employees/${employeeId}/assets`)).data,
-    enabled: mode === 'devolucion' && Boolean(employeeId),
+    queryKey: ['held-assets', custodyKind, custodianId],
+    queryFn: async () => (await api.get<Assignment[]>(
+      custodyKind === 'Location' ? `/locations/${custodianId}/assets` : `/employees/${custodianId}/assets`,
+    )).data,
+    enabled: mode === 'devolucion' && Boolean(custodianId),
   })
 
   // Al cargar los equipos en poder de la persona, cada línea arranca en "Bueno / Disponible".
@@ -75,7 +90,8 @@ export default function NewActaPage() {
     mutationFn: async () => {
       if (mode === 'entrega') {
         const { data } = await api.post<{ id: string }>('/actas/delivery', {
-          employeeId,
+          employeeId: custodyKind === 'Employee' ? employeeId : null,
+          locationId: custodyKind === 'Location' ? locationId : null,
           assetIds: selectedAssets,
           actaDate,
           observations: observations || null,
@@ -87,7 +103,8 @@ export default function NewActaPage() {
       }
 
       const { data } = await api.post<{ id: string }>('/actas/return', {
-        employeeId,
+        employeeId: custodyKind === 'Employee' ? employeeId : null,
+        locationId: custodyKind === 'Location' ? locationId : null,
         actaDate,
         observations: observations || null,
         receiverSignatureId: signatureId,
@@ -122,7 +139,14 @@ export default function NewActaPage() {
     setSelectedAssets([])
   }
 
-  const canSubmit = Boolean(employeeId) && selectedAssets.length > 0
+  function changeCustodyKind(next: CustodyKind) {
+    setCustodyKind(next)
+    setSelectedAssets([])
+  }
+
+  // Sin responsable no hay quién firme por el área, y la API lo rechaza: se avisa antes de intentarlo.
+  const missingResponsible = custodyKind === 'Location' && Boolean(chosenLocation) && !chosenLocation!.responsibleEmployeeId
+  const canSubmit = Boolean(custodianId) && selectedAssets.length > 0 && !missingResponsible
 
   return (
     <>
@@ -135,8 +159,8 @@ export default function NewActaPage() {
         title={mode === 'entrega' ? 'Acta de entrega' : 'Acta de devolución'}
         description={
           mode === 'entrega'
-            ? 'El departamento de TI entrega equipos a una persona. El número y el PDF se generan al emitirla.'
-            : 'La persona devuelve equipos al departamento de TI. Indique en qué estado vuelve cada uno.'
+            ? 'El departamento de TI entrega equipos a una persona o los deja en servicio en una ubicación. El número y el PDF se generan al emitirla.'
+            : 'Los equipos vuelven al departamento de TI. Indique en qué estado vuelve cada uno.'
         }
       />
 
@@ -159,21 +183,66 @@ export default function NewActaPage() {
       <form onSubmit={(e) => { e.preventDefault(); setError(null); create.mutate() }} className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <div className="space-y-4">
           <Panel title={mode === 'entrega' ? 'Quién recibe' : 'Quién devuelve'}>
-            <div className="px-4 py-4">
-              <Combobox
-                label="Persona"
-                required
-                value={employeeId}
-                onChange={(next) => { setEmployeeId(next); setSelectedAssets([]) }}
-                placeholder="Seleccione una persona"
-                searchPlaceholder="Nombre, cargo o área…"
-                emptyMessage="Ninguna persona coincide"
-                options={(employees.data ?? []).map((employee) => ({
-                  value: employee.id,
-                  label: employee.fullName,
-                  hint: [employee.position, employee.department].filter(Boolean).join(' · ') || undefined,
-                }))}
-              />
+            <div className="space-y-4 px-4 py-4">
+              <div className="inline-flex rounded-sm border p-0.5" style={{ borderColor: 'var(--line)' }} role="tablist">
+                {([['Employee', 'Una persona'], ['Location', 'Una ubicación']] as [CustodyKind, string][]).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="tab"
+                    aria-selected={custodyKind === value}
+                    onClick={() => changeCustodyKind(value)}
+                    className="rounded-sm px-3 py-1.5 text-[13px] font-semibold transition-colors"
+                    style={custodyKind === value ? { background: 'var(--brand)', color: '#fff' } : { color: 'var(--text-muted)' }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {custodyKind === 'Employee' ? (
+                <Combobox
+                  label="Persona"
+                  required
+                  value={employeeId}
+                  onChange={(next) => { setEmployeeId(next); setSelectedAssets([]) }}
+                  placeholder="Seleccione una persona"
+                  searchPlaceholder="Nombre, cargo o área…"
+                  emptyMessage="Ninguna persona coincide"
+                  options={(employees.data ?? []).map((employee) => ({
+                    value: employee.id,
+                    label: employee.fullName,
+                    hint: [employee.position, employee.department].filter(Boolean).join(' · ') || undefined,
+                  }))}
+                />
+              ) : (
+                <>
+                  <Combobox
+                    label="Ubicación"
+                    required
+                    value={locationId}
+                    onChange={(next) => { setLocationId(next); setSelectedAssets([]) }}
+                    placeholder="Seleccione una ubicación"
+                    searchPlaceholder="Sala, bodega, recepción…"
+                    emptyMessage="Créela en Configuración → Ubicaciones"
+                    options={(locations.data ?? []).map((location) => ({
+                      value: location.id,
+                      label: location.name,
+                      hint: location.responsibleName ?? 'Sin responsable',
+                    }))}
+                  />
+
+                  {missingResponsible ? (
+                    <ErrorNote message={`«${chosenLocation!.name}» no tiene responsable y el acta necesita quién la firme. Asígnele uno en Configuración → Ubicaciones, o ponga los equipos en servicio sin acta desde la ficha del equipo.`} />
+                  ) : chosenLocation?.responsibleName ? (
+                    <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                      Firma por el área <strong>{chosenLocation.responsibleName}</strong>
+                      {chosenLocation.responsiblePosition && `, ${chosenLocation.responsiblePosition}`}.
+                      El acta imprime la ubicación, para que quede claro que no se la lleva a título personal.
+                    </p>
+                  ) : null}
+                </>
+              )}
             </div>
           </Panel>
 
@@ -205,11 +274,19 @@ export default function NewActaPage() {
                   ))}
                 </ul>
               )
-            ) : !employeeId ? (
-              <EmptyState title="Elija primero la persona" description="Se listarán los equipos que tiene en su poder." />
+            ) : !custodianId ? (
+              <EmptyState
+                title={custodyKind === 'Location' ? 'Elija primero la ubicación' : 'Elija primero la persona'}
+                description={custodyKind === 'Location'
+                  ? 'Se listarán los equipos en servicio en ese sitio.'
+                  : 'Se listarán los equipos que tiene en su poder.'}
+              />
             ) : heldAssets.isLoading ? <Loading /> :
               (heldAssets.data?.length ?? 0) === 0 ? (
-                <EmptyState title="Esta persona no tiene equipos" description="No hay nada que devolver." />
+                <EmptyState
+                  title={custodyKind === 'Location' ? 'Esta ubicación no tiene equipos' : 'Esta persona no tiene equipos'}
+                  description="No hay nada que devolver."
+                />
               ) : (
                 <ul className="max-h-[420px] overflow-y-auto">
                   {heldAssets.data!.map((assignment) => {

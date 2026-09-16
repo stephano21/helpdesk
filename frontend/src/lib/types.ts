@@ -33,7 +33,10 @@ export interface Paged<T> {
   totalPages: number
 }
 
-export type AssetStatus = 'Available' | 'Assigned' | 'InRepair' | 'Reserved' | 'Retired' | 'Lost' | 'Stolen'
+export type AssetStatus = 'Available' | 'Assigned' | 'InService' | 'InRepair' | 'Reserved' | 'Retired' | 'Lost' | 'Stolen'
+export type LocationKind = 'Office' | 'MeetingRoom' | 'Reception' | 'Warehouse' | 'ServerRoom' | 'CommonArea' | 'Other'
+/** Quién custodia un equipo: una persona, o una ubicación de la oficina. */
+export type CustodyKind = 'Employee' | 'Location'
 export type AssetCondition = 'New' | 'Good' | 'Fair' | 'Poor' | 'Damaged'
 export type AssignmentStatus = 'Active' | 'Returned' | 'Cancelled'
 export type EmployeeStatus = 'Active' | 'OnLeave' | 'Inactive'
@@ -56,11 +59,34 @@ export interface AssetCategory {
   assetCount: number
 }
 
+export interface Location {
+  id: string
+  name: string
+  kind: LocationKind
+  description: string | null
+  responsibleEmployeeId: string | null
+  responsibleName: string | null
+  responsiblePosition: string | null
+  isActive: boolean
+  /** Equipos en servicio aquí ahora mismo, bajo responsabilidad del área. */
+  assetsInService: number
+  /** Equipos cuya ficha apunta aquí, estén o no bajo custodia del área. */
+  assetsOnSite: number
+}
+
+/**
+ * Tenencia vigente de un equipo. El custodio es una persona o una ubicación —nunca los dos—, así
+ * que `custodianName` trae ya resuelto el nombre que toca pintar.
+ */
 export interface AssignmentSummary {
   assignmentId: string
-  employeeId: string
-  employeeName: string
+  kind: CustodyKind
+  employeeId: string | null
+  employeeName: string | null
   employeePosition: string | null
+  locationId: string | null
+  locationName: string | null
+  custodianName: string
   assignedAt: string
   expectedReturnAt: string | null
   deliveryActaNumber: string | null
@@ -86,7 +112,9 @@ export interface Asset {
   supplierName: string | null
   invoiceNumber: string | null
   warrantyUntil: string | null
-  location: string | null
+  /** Dónde está físicamente. Dato de referencia: la custodia la lleva `currentAssignment`. */
+  locationId: string | null
+  locationName: string | null
   notes: string | null
   currentAssignment: AssignmentSummary | null
 }
@@ -109,8 +137,12 @@ export interface Assignment {
   assetTag: string
   assetName: string
   categoryName: string
-  employeeId: string
-  employeeName: string
+  kind: CustodyKind
+  employeeId: string | null
+  employeeName: string | null
+  locationId: string | null
+  locationName: string | null
+  custodianName: string
   assignedAt: string
   expectedReturnAt: string | null
   returnedAt: string | null
@@ -172,6 +204,9 @@ export interface Acta {
   observations: string | null
   declarationText: string
   title: string
+  /** Ubicación por la que se firmó, cuando el acta formaliza una custodia de área. */
+  locationId: string | null
+  locationName: string | null
   issuedAt: string | null
   emitterSignedAt: string | null
   receiverSignedAt: string | null
@@ -194,6 +229,7 @@ export interface ActaListItem {
   itemCount: number
   hasSignedScan: boolean
   isLegacy: boolean
+  locationName: string | null
 }
 
 export interface TicketListItem {
@@ -338,6 +374,7 @@ export interface DashboardSummary {
     total: number
     available: number
     assigned: number
+    inService: number
     inRepair: number
     retired: number
     totalValue: number
@@ -358,7 +395,8 @@ export interface DashboardSummary {
     assignmentId: string
     assetTag: string
     assetName: string
-    employeeName: string
+    /** Quién lo tiene: la persona, o la ubicación donde está en servicio. */
+    custodianName: string
     expectedReturnAt: string
     daysOverdue: number
   }[]

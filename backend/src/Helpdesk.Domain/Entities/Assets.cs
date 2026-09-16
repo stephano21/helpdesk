@@ -51,7 +51,14 @@ public class Asset : BaseEntity, ICompanyScoped, ISoftDeletable
     public string? InvoiceNumber { get; set; }
     public DateOnly? WarrantyUntil { get; set; }
 
-    public string? Location { get; set; }
+    /// <summary>
+    /// Dónde está físicamente el equipo. Es un dato de referencia y se puede corregir en la ficha
+    /// en cualquier momento; la custodia —quién responde por él— la lleva
+    /// <see cref="CurrentAssignment"/>, que es otra cosa: una laptop guardada en la bodega de TI
+    /// no la custodia la bodega, sencillamente está ahí.
+    /// </summary>
+    public Guid? LocationId { get; set; }
+    public Location? Location { get; set; }
     public string? Notes { get; set; }
     public bool IsActive { get; set; } = true;
     public DateTimeOffset? DeletedAt { get; set; }
@@ -65,16 +72,34 @@ public class Asset : BaseEntity, ICompanyScoped, ISoftDeletable
 }
 
 /// <summary>
-/// Tenencia de un equipo por parte de un empleado. Se abre con un acta de entrega
-/// y se cierra con un acta de devolución; el histórico completo son las filas de esta tabla.
+/// Tenencia de un equipo. El custodio es una persona —que firma y responde a título personal— o
+/// una <see cref="Entities.Location"/> de la oficina —el equipo queda en servicio ahí y responde
+/// el área—. Va uno de los dos, nunca ambos ni ninguno; la base lo obliga con un CHECK.
+///
+/// Se abre con una entrega o una puesta en servicio y se cierra con una devolución o un retiro de
+/// servicio; el histórico completo son las filas de esta tabla.
 /// </summary>
 public class AssetAssignment : BaseEntity, ICompanyScoped
 {
     public Guid CompanyId { get; set; }
     public Guid AssetId { get; set; }
     public Asset Asset { get; set; } = null!;
-    public Guid EmployeeId { get; set; }
-    public Employee Employee { get; set; } = null!;
+
+    /// <summary>Persona que tiene el equipo. Null cuando la custodia es de un área.</summary>
+    public Guid? EmployeeId { get; set; }
+    public Employee? Employee { get; set; }
+
+    /// <summary>Ubicación donde el equipo está en servicio. Null cuando lo custodia una persona.</summary>
+    public Guid? LocationId { get; set; }
+    public Location? Location { get; set; }
+
+    /// <summary>
+    /// Quién respondía por el área en el momento de abrir la tenencia. Se congela aquí porque el
+    /// responsable de la ubicación cambia con el tiempo y la pregunta que hay que poder contestar
+    /// es a quién se le pidió cuenta entonces, no quién manda hoy.
+    /// </summary>
+    public Guid? ResponsibleEmployeeId { get; set; }
+    public Employee? ResponsibleEmployee { get; set; }
 
     public DateTimeOffset AssignedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? ExpectedReturnAt { get; set; }
@@ -91,6 +116,9 @@ public class AssetAssignment : BaseEntity, ICompanyScoped
     public Acta? DeliveryActa { get; set; }
     public Guid? ReturnActaId { get; set; }
     public Acta? ReturnActa { get; set; }
+
+    /// <summary>Qué clase de custodio tiene esta tenencia. Se deduce de cuál de los dos vínculos está puesto.</summary>
+    public CustodyKind Kind => LocationId is not null ? CustodyKind.Location : CustodyKind.Employee;
 }
 
 /// <summary>Bitácora inmutable por equipo: quién lo tuvo, cambios de estado, actas y tickets.</summary>

@@ -37,7 +37,7 @@ public static class ActaEndpoints
 
     private static async Task<IResult> ListAsync(
         HelpdeskDbContext db, ActaType? type, ActaStatus? status, string? search,
-        Guid? employeeId, bool? legacy, int? page, int? pageSize, CancellationToken ct)
+        Guid? employeeId, Guid? locationId, bool? legacy, int? page, int? pageSize, CancellationToken ct)
     {
         var (currentPage, size) = Paging.Normalize(page, pageSize);
         var query = db.Actas.AsNoTracking();
@@ -47,6 +47,8 @@ public static class ActaEndpoints
         if (status is { } actaStatus) query = query.Where(a => a.Status == actaStatus);
         if (employeeId is { } employee)
             query = query.Where(a => a.EmitterEmployeeId == employee || a.ReceiverEmployeeId == employee);
+
+        if (locationId is { } place) query = query.Where(a => a.LocationId == place);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -64,7 +66,7 @@ public static class ActaEndpoints
             .Take(size)
             .Select(a => new ActaListItem(
                 a.Id, a.Number, a.Type, a.Status, a.ActaDate, a.EmitterName, a.ReceiverName,
-                a.Items.Count, a.SignedScanPath != null, a.IsLegacy))
+                a.Items.Count, a.SignedScanPath != null, a.IsLegacy, a.LocationName))
             .ToListAsync(ct);
 
         return TypedResults.Ok(new PagedResult<ActaListItem>(items, total, currentPage, size));
@@ -81,7 +83,8 @@ public static class ActaEndpoints
         return TypedResults.Ok(new ActaDto(
             acta.Id, acta.Number, acta.Type, acta.Status, acta.City, acta.ActaDate,
             acta.EmitterName, acta.EmitterPosition, acta.ReceiverName, acta.ReceiverPosition,
-            acta.Observations, acta.DeclarationText, acta.Title, acta.IssuedAt,
+            acta.Observations, acta.DeclarationText, acta.Title,
+            acta.LocationId, acta.LocationName, acta.IssuedAt,
             acta.EmitterSignedAt, acta.ReceiverSignedAt,
             acta.PdfPath is not null, acta.SignedScanPath is not null, acta.IsLegacy, acta.VoidReason,
             acta.Items.OrderBy(i => i.LineNumber).Select(i => new ActaItemDto(
@@ -128,7 +131,8 @@ public static class ActaEndpoints
             request.EmployeeId, request.AssetIds, request.ActaDate, request.City, request.Observations,
             request.EmitterName, request.EmitterPosition, request.ExpectedReturnAt,
             IssueImmediately: true,
-            Legacy: ToLegacy(request.Legacy)), ct);
+            Legacy: ToLegacy(request.Legacy),
+            LocationId: request.LocationId), ct);
 
         // Firmar como emisor en el mismo paso ahorra abrir el acta sólo para estampar la rúbrica de TI.
         if (request.EmitterSignatureId is { } signatureId)
@@ -137,7 +141,7 @@ public static class ActaEndpoints
         return TypedResults.Created($"/api/actas/{acta.Id}", new { acta.Id, acta.Number });
     }
 
-    private static async Task ApplySavedSignatureAsync(
+    internal static async Task ApplySavedSignatureAsync(
         HelpdeskDbContext db, IActaService actas, IFileStorage storage,
         Guid actaId, bool isEmitter, Guid signatureId, CancellationToken ct)
     {
@@ -165,7 +169,8 @@ public static class ActaEndpoints
             request.EmployeeId, lines, request.ActaDate, request.City, request.Observations,
             request.ReceiverName, request.ReceiverPosition,
             IssueImmediately: true,
-            Legacy: ToLegacy(request.Legacy)), ct);
+            Legacy: ToLegacy(request.Legacy),
+            LocationId: request.LocationId), ct);
 
         // En una devolución TI es el receptor, así que su firma va del lado del receptor.
         if (request.ReceiverSignatureId is { } signatureId)

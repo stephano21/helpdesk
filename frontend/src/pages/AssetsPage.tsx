@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, Search } from 'lucide-react'
+import { MapPin, Plus, Search } from 'lucide-react'
 import { api, errorMessage } from '../lib/api'
-import type { Asset, AssetCategory, AssetStatus, Paged } from '../lib/types'
+import type { Asset, AssetCategory, AssetStatus, Location, Paged } from '../lib/types'
 import { assetConditionLabel, assetStatusLabel, formatMoney } from '../lib/format'
 import { Badge, Button, EmptyState, ErrorNote, Field, Input, Loading, PageHeader, Panel, Tag, Textarea } from '../components/ui'
 import { Combobox, optionsFrom } from '../components/Combobox'
@@ -11,6 +11,7 @@ import { Combobox, optionsFrom } from '../components/Combobox'
 const statusTone: Record<AssetStatus, 'neutral' | 'good' | 'warning' | 'critical' | 'brand'> = {
   Available: 'good',
   Assigned: 'brand',
+  InService: 'brand',
   InRepair: 'warning',
   Reserved: 'neutral',
   Retired: 'neutral',
@@ -19,9 +20,12 @@ const statusTone: Record<AssetStatus, 'neutral' | 'good' | 'warning' | 'critical
 }
 
 export default function AssetsPage() {
+  const [params] = useSearchParams()
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<string>('')
   const [categoryId, setCategoryId] = useState<string>('')
+  // Se llega aquí desde la lista de ubicaciones con «¿qué hay en esta sala?» en la cabeza.
+  const [locationId, setLocationId] = useState<string>(params.get('ubicacion') ?? '')
   const [page, setPage] = useState(1)
   const [creating, setCreating] = useState(false)
 
@@ -30,11 +34,20 @@ export default function AssetsPage() {
     queryFn: async () => (await api.get<AssetCategory[]>('/asset-categories')).data,
   })
 
+  const locations = useQuery({
+    queryKey: ['locations'],
+    queryFn: async () => (await api.get<Location[]>('/locations')).data,
+  })
+
   const assets = useQuery({
-    queryKey: ['assets', search, status, categoryId, page],
+    queryKey: ['assets', search, status, categoryId, locationId, page],
     queryFn: async () =>
       (await api.get<Paged<Asset>>('/assets', {
-        params: { search: search || undefined, status: status || undefined, categoryId: categoryId || undefined, page, pageSize: 25 },
+        params: {
+          search: search || undefined, status: status || undefined,
+          categoryId: categoryId || undefined, locationId: locationId || undefined,
+          page, pageSize: 25,
+        },
       })).data,
   })
 
@@ -77,6 +90,18 @@ export default function AssetsPage() {
             ...(categories.data ?? []).map((category) => ({ value: category.id, label: category.name })),
           ]}
         />
+
+        <Combobox
+          srLabel="Filtrar por ubicación"
+          className="w-[190px]"
+          value={locationId}
+          onChange={(next) => { setLocationId(next); setPage(1) }}
+          searchPlaceholder="Sala, bodega, recepción…"
+          options={[
+            { value: '', label: 'Todas las ubicaciones' },
+            ...(locations.data ?? []).map((location) => ({ value: location.id, label: location.name })),
+          ]}
+        />
       </div>
 
       <Panel>
@@ -114,11 +139,18 @@ export default function AssetsPage() {
                     <td><Badge tone={statusTone[asset.status]}>{assetStatusLabel[asset.status]}</Badge></td>
                     <td>{assetConditionLabel[asset.condition]}</td>
                     <td>
-                      {asset.currentAssignment ? (
+                      {!asset.currentAssignment ? (
+                        <span style={{ color: 'var(--text-muted)' }}>—</span>
+                      ) : asset.currentAssignment.kind === 'Location' ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <MapPin size={13} aria-hidden style={{ color: 'var(--text-muted)' }} />
+                          {asset.currentAssignment.locationName}
+                        </span>
+                      ) : (
                         <Link to={`/personas/${asset.currentAssignment.employeeId}`} className="hover:underline">
                           {asset.currentAssignment.employeeName}
                         </Link>
-                      ) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                      )}
                     </td>
                     <td className="text-right tabular-nums">{formatMoney(asset.purchaseCost)}</td>
                   </tr>
@@ -141,17 +173,27 @@ export default function AssetsPage() {
         </nav>
       )}
 
-      {creating && <NewAssetDialog categories={categories.data ?? []} onClose={() => setCreating(false)} />}
+      {creating && (
+        <NewAssetDialog
+          categories={categories.data ?? []}
+          locations={locations.data ?? []}
+          onClose={() => setCreating(false)}
+        />
+      )}
     </>
   )
 }
 
-function NewAssetDialog({ categories, onClose }: { categories: AssetCategory[]; onClose: () => void }) {
+function NewAssetDialog({ categories, locations, onClose }: {
+  categories: AssetCategory[]
+  locations: Location[]
+  onClose: () => void
+}) {
   const queryClient = useQueryClient()
   const [form, setForm] = useState({
     name: '', categoryId: categories[0]?.id ?? '', brand: '', model: '',
     serialNumber: '', characteristics: '', storage: '', condition: 'Good', purchaseCost: '',
-    purchaseDate: '', supplierName: '', invoiceNumber: '', warrantyUntil: '', location: '', notes: '',
+    purchaseDate: '', supplierName: '', invoiceNumber: '', warrantyUntil: '', locationId: '', notes: '',
   })
   const [error, setError] = useState<string | null>(null)
 
@@ -165,6 +207,7 @@ function NewAssetDialog({ categories, onClose }: { categories: AssetCategory[]; 
         purchaseDate: form.purchaseDate || null,
         warrantyUntil: form.warrantyUntil || null,
         serialNumber: form.serialNumber || null,
+        locationId: form.locationId || null,
         status: 'Available',
         currency: 'USD',
       }),
@@ -225,7 +268,18 @@ function NewAssetDialog({ categories, onClose }: { categories: AssetCategory[]; 
             options={optionsFrom(assetConditionLabel)}
           />
 
-          <Field label="Ubicación"><Input value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} placeholder="Oficina Guayaquil" /></Field>
+          <Combobox
+            label="Ubicación"
+            value={form.locationId}
+            onChange={(next) => setForm({ ...form, locationId: next })}
+            placeholder="Sin ubicación"
+            searchPlaceholder="Sala, bodega, recepción…"
+            emptyMessage="Créela en Configuración → Ubicaciones"
+            options={[
+              { value: '', label: 'Sin ubicación' },
+              ...locations.map((location) => ({ value: location.id, label: location.name })),
+            ]}
+          />
 
           <Field label="Fecha de compra"><Input type="date" value={form.purchaseDate} onChange={(e) => setForm({ ...form, purchaseDate: e.target.value })} /></Field>
           <Field label="Costo (USD)"><Input type="number" step="0.01" min="0" value={form.purchaseCost} onChange={(e) => setForm({ ...form, purchaseCost: e.target.value })} /></Field>

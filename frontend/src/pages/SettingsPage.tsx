@@ -8,10 +8,11 @@ import { Badge, Button, ErrorNote, Field, Input, Loading, PageHeader, Panel, Tex
 import { Combobox, optionsFrom } from '../components/Combobox'
 import { SignatureManager } from '../components/SignaturePicker'
 import { AssetCategoryManager } from '../components/AssetCategoryManager'
+import { LocationManager } from '../components/LocationManager'
 import { BackupManager } from '../components/BackupManager'
 import { useAuth } from '../lib/auth'
 
-type Tab = 'empresa' | 'acta' | 'firmas' | 'usuarios' | 'colas' | 'tipos' | 'empresas' | 'respaldos'
+type Tab = 'empresa' | 'acta' | 'firmas' | 'usuarios' | 'colas' | 'tipos' | 'ubicaciones' | 'empresas' | 'respaldos'
 
 export default function SettingsPage() {
   const { session } = useAuth()
@@ -25,6 +26,7 @@ export default function SettingsPage() {
     { key: 'usuarios', label: 'Usuarios' },
     { key: 'colas', label: 'Colas y SLA' },
     { key: 'tipos', label: 'Tipos de equipo' },
+    { key: 'ubicaciones', label: 'Ubicaciones' },
     // Sólo el superadministrador ve el grupo completo y puede dar de alta empresas nuevas.
     ...(isSuperAdmin
       ? [{ key: 'empresas' as Tab, label: 'Todas las empresas' },
@@ -66,6 +68,7 @@ export default function SettingsPage() {
       {tab === 'usuarios' && <UsersSection isSuperAdmin={isSuperAdmin} />}
       {tab === 'colas' && <QueuesSection />}
       {tab === 'tipos' && <Panel title="Catálogo de tipos de equipo"><AssetCategoryManager /></Panel>}
+      {tab === 'ubicaciones' && <Panel title="Ubicaciones de la oficina"><LocationManager /></Panel>}
       {tab === 'empresas' && <CompaniesSection />}
       {tab === 'respaldos' && <BackupManager />}
     </>

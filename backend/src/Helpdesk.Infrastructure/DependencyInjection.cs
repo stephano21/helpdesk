@@ -50,6 +50,7 @@ public static class DependencyInjection
         services.AddScoped<ICompanyProvisioningService, CompanyProvisioningService>();
         services.AddScoped<IDigitalAssetService, DigitalAssetService>();
         services.AddScoped<IActaService, ActaService>();
+        services.AddScoped<IAssetCustodyService, AssetCustodyService>();
         services.AddScoped<ITicketService, TicketService>();
         services.AddScoped<DatabaseSeeder>();
 

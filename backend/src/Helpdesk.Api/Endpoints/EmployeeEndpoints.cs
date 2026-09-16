@@ -102,6 +102,19 @@ public static class EmployeeEndpoints
                 "No se puede eliminar: el empleado tiene equipos asignados. Registre primero el acta de devolución.",
                 statusCode: 400);
 
+        // Darlo de baja sin más dejaría esas ubicaciones sin quién responda por sus equipos, y en
+        // silencio: quien lo hace tiene que nombrar antes al relevo.
+        var responsableDe = await db.Locations
+            .Where(l => l.ResponsibleEmployeeId == id)
+            .Select(l => l.Name)
+            .ToListAsync(ct);
+
+        if (responsableDe.Count > 0)
+            return TypedResults.Problem(
+                $"No se puede eliminar: es responsable de {string.Join(", ", responsableDe)}. " +
+                "Nombre otro responsable en Configuración → Ubicaciones.",
+                statusCode: 400);
+
         employee.DeletedAt = DateTimeOffset.UtcNow;
         employee.Status = EmployeeStatus.Inactive;
         await db.SaveChangesAsync(ct);
@@ -254,12 +267,7 @@ public static class EmployeeEndpoints
 
         var items = await query
             .OrderByDescending(a => a.AssignedAt)
-            .Select(a => new AssignmentDto(
-                a.Id, a.AssetId, a.Asset.AssetTag, a.Asset.Name, a.Asset.Category.Name,
-                a.EmployeeId, a.Employee.FullName, a.AssignedAt, a.ExpectedReturnAt, a.ReturnedAt,
-                a.Status, a.ConditionOnDelivery, a.ConditionOnReturn,
-                a.DeliveryActa != null ? a.DeliveryActa.Number : null, a.DeliveryActaId,
-                a.ReturnActa != null ? a.ReturnActa.Number : null, a.ReturnActaId, a.Notes))
+            .Select(AssetEndpoints.ProjectAssignment)
             .ToListAsync(ct);
 
         return TypedResults.Ok(items);

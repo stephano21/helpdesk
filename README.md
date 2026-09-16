@@ -17,7 +17,8 @@ sistema reproduce ese formato, con su numeración `ACT-IC-000-001` / `DEV-IC-000
 | **Personas** | Ficha editable con cédula, cargo, área, contacto, fechas de ingreso y salida, y su acceso al portal. |
 | **Catálogos** | Tipos de equipo administrables (código, nombre, si exigen serie, si piden características), compartidos por todo el grupo. |
 | **Inventario digital** | Árbol de cuentas, servicios, sitios, apps y credenciales cifradas, con buscador que responde «¿dónde vive esto?». |
-| **Custodia** | Cadena completa de tenencias por equipo: quién lo tuvo, desde cuándo, en qué estado lo recibió y lo devolvió. |
+| **Custodia** | Cadena completa de tenencias por equipo: quién lo tuvo, desde cuándo, en qué estado lo recibió y lo devolvió. El custodio puede ser una persona o una ubicación de la oficina. |
+| **Ubicaciones** | Salas, recepciones y bodegas con su responsable. Ahí quedan *en servicio* los equipos que no recibe nadie a título personal. |
 | **Actas** | Emisión de entrega y devolución, correlativo por empresa, PDF con el formato vigente, firma en pantalla y carga del escaneo firmado. |
 | **Mesa de ayuda** | Tickets con categoría, prioridad, SLA con horario laboral, responsable, comentarios públicos e internos y adjuntos. |
 | **Integraciones** | Correo IMAP → ticket, API pública con clave, webhooks firmados, bots de Telegram y WhatsApp. |
@@ -33,6 +34,41 @@ El catálogo es **común a todo el grupo**: un tipo nuevo queda disponible en to
 así los reportes por tipo cuadran entre ellas. Los tipos no se borran, se desactivan: dejan de
 ofrecerse al registrar equipos nuevos, pero los equipos que ya los usan y las actas emitidas quedan
 intactos. La pantalla muestra cuántos equipos usa cada tipo antes de que lo desactive.
+
+### Custodia de área
+
+Un televisor de sala de reuniones o una impresora de piso no los recibe nadie en mano. Asignarlos a
+una persona diría que se los llevó y obligaría a emitir devolución y nueva entrega cada vez que esa
+persona cambia de puesto, por un equipo que nunca se movió de la pared; dejarlos como *Disponible*
+diría que están libres para entregar y nadie respondería por ellos.
+
+Para eso existe la **ubicación** como segunda clase de custodio. Se administran en
+*Configuración → Ubicaciones*: nombre, tipo de sitio y un **responsable** —jefe de área o encargado
+de oficina—. Un equipo puesto ahí queda en estado **En servicio** y su tenencia apunta a la
+ubicación, no a una persona.
+
+La tenencia es la misma tabla que abre un acta, así que la cadena de custodia del equipo sigue
+siendo una sola: se lee igual tenga eslabones de persona o de sitio.
+
+**El acta es opcional y ésa es la decisión de fondo.** Para un equipo fijo basta la bitácora: el
+movimiento queda registrado con fecha, responsable y quién lo hizo. Cuando se quiere la firma
+—equipo caro, auditoría, política interna— se marca *Emitir acta* y se genera una entrega normal,
+con el correlativo de siempre, que firma el responsable del área; el PDF imprime una línea
+**UBICACIÓN** para que quede claro que firma por el sitio y no a título personal.
+
+Una ubicación sin responsable sirve igual para poner equipos en servicio, pero no admite acta: un
+acta es alguien firmando, y ahí no hay quién. El sistema lo dice con ese motivo en vez de fallar.
+
+Desde la ficha del equipo: *Poner en servicio* y *Retirar de servicio*. Un equipo en servicio no se
+puede entregar a una persona ni eliminar sin retirarlo antes, igual que uno asignado. Una ubicación
+con equipos dentro tampoco se borra.
+
+**Gerencia no es un caso aparte.** Un gerente que recibe su laptop es un custodio normal y firma su
+acta como cualquiera; lo que cambia con el cargo son los permisos de lectura, no la custodia.
+
+**Ubicación física y custodia son cosas distintas.** Todo equipo puede tener una ubicación en su
+ficha —dónde está—, y eso no implica que el área responda por él: una laptop guardada en la bodega
+de TI está ahí, sin que la bodega la custodie. Poner un equipo en servicio sí fija ambas.
 
 ### Multiempresa
 
@@ -145,7 +181,8 @@ un texto distinto del que vio; hay que volver a firmar. Un acta con el escaneo d
 no se toca: para cambiarla hay que anularla y emitir una nueva.
 
 **Anulación.** Anular revierte el efecto sobre el inventario: una entrega libera los equipos,
-una devolución vuelve a asignarlos. Sólo lo puede hacer un administrador y exige un motivo.
+una devolución vuelve a asignarlos —a la persona o a la ubicación que los tenía—. Sólo lo puede
+hacer un administrador y exige un motivo.
 
 ### Cargar el histórico en papel
 

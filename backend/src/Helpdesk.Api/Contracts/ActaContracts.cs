@@ -6,6 +6,8 @@ public record ActaDto(
     Guid Id, string Number, ActaType Type, ActaStatus Status, string City, DateOnly ActaDate,
     string EmitterName, string? EmitterPosition, string ReceiverName, string? ReceiverPosition,
     string? Observations, string DeclarationText, string Title,
+    /// <summary>Ubicación por la que se firmó, cuando el acta formaliza una custodia de área.</summary>
+    Guid? LocationId, string? LocationName,
     DateTimeOffset? IssuedAt, DateTimeOffset? EmitterSignedAt, DateTimeOffset? ReceiverSignedAt,
     bool HasPdf, bool HasSignedScan, bool IsLegacy, string? VoidReason, IReadOnlyList<ActaItemDto> Items);
 
@@ -15,10 +17,15 @@ public record ActaItemDto(
 
 public record ActaListItem(
     Guid Id, string Number, ActaType Type, ActaStatus Status, DateOnly ActaDate,
-    string EmitterName, string ReceiverName, int ItemCount, bool HasSignedScan, bool IsLegacy);
+    string EmitterName, string ReceiverName, int ItemCount, bool HasSignedScan, bool IsLegacy,
+    string? LocationName);
 
+/// <summary>
+/// Entrega. Recibe una persona o una ubicación de la oficina —en cuyo caso firma su responsable—,
+/// exactamente uno de los dos.
+/// </summary>
 public record CreateDeliveryActaRequest(
-    Guid EmployeeId,
+    Guid? EmployeeId,
     IReadOnlyList<Guid> AssetIds,
     DateOnly? ActaDate = null,
     string? City = null,
@@ -29,10 +36,12 @@ public record CreateDeliveryActaRequest(
     /// <summary>Firma guardada de TI a estampar como emisor al emitir.</summary>
     Guid? EmitterSignatureId = null,
     /// <summary>Numeración manual para cargar un acta que ya existía en papel.</summary>
-    LegacyActaRequest? Legacy = null);
+    LegacyActaRequest? Legacy = null,
+    /// <summary>Ubicación que recibe, en lugar de una persona.</summary>
+    Guid? LocationId = null);
 
 public record CreateReturnActaRequest(
-    Guid EmployeeId,
+    Guid? EmployeeId,
     IReadOnlyList<ReturnLineRequest> Lines,
     DateOnly? ActaDate = null,
     string? City = null,
@@ -42,7 +51,9 @@ public record CreateReturnActaRequest(
     /// <summary>Firma guardada de TI a estampar como receptor al emitir.</summary>
     Guid? ReceiverSignatureId = null,
     /// <summary>Numeración manual para cargar un acta que ya existía en papel.</summary>
-    LegacyActaRequest? Legacy = null);
+    LegacyActaRequest? Legacy = null,
+    /// <summary>Ubicación que devuelve, en lugar de una persona.</summary>
+    Guid? LocationId = null);
 
 public record ReturnLineRequest(
     Guid AssignmentId,

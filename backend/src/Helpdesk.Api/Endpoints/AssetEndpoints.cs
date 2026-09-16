@@ -131,7 +131,7 @@ public static class AssetEndpoints
 
     private static async Task<IResult> ListAsync(
         HelpdeskDbContext db, string? search, AssetStatus? status, Guid? categoryId, Guid? employeeId,
-        int? page, int? pageSize, CancellationToken ct)
+        Guid? locationId, int? page, int? pageSize, CancellationToken ct)
     {
         var (currentPage, size) = Paging.Normalize(page, pageSize);
         var query = db.Assets.AsNoTracking();
@@ -151,6 +151,11 @@ public static class AssetEndpoints
         if (categoryId is { } category) query = query.Where(a => a.CategoryId == category);
         if (employeeId is { } employee)
             query = query.Where(a => a.CurrentAssignment != null && a.CurrentAssignment.EmployeeId == employee);
+
+        // Por ubicación se filtra por dónde está el equipo, no por quién lo custodia: la pregunta
+        // que se hace desde el listado es «qué hay en esta sala», y ahí entra tanto el televisor en
+        // servicio como la laptop que espera en la bodega.
+        if (locationId is { } place) query = query.Where(a => a.LocationId == place);
 
         var total = await query.CountAsync(ct);
         var items = await query
@@ -230,6 +235,10 @@ public static class AssetEndpoints
             return TypedResults.Problem(
                 "No se puede eliminar un equipo asignado. Registre primero el acta de devolución.", statusCode: 400);
 
+        if (asset.Status == AssetStatus.InService)
+            return TypedResults.Problem(
+                "No se puede eliminar un equipo en servicio. Retírelo primero de su ubicación.", statusCode: 400);
+
         asset.DeletedAt = DateTimeOffset.UtcNow;
         asset.IsActive = false;
         await db.SaveChangesAsync(ct);
@@ -245,6 +254,10 @@ public static class AssetEndpoints
         if (asset.Status == AssetStatus.Assigned && request.Status != AssetStatus.Assigned)
             return TypedResults.Problem(
                 "El equipo está asignado; use un acta de devolución para liberarlo.", statusCode: 400);
+
+        if (asset.Status == AssetStatus.InService && request.Status != AssetStatus.InService)
+            return TypedResults.Problem(
+                "El equipo está en servicio; retírelo de su ubicación para liberarlo.", statusCode: 400);
 
         var previous = asset.Status;
         asset.Status = request.Status;
@@ -279,7 +292,7 @@ public static class AssetEndpoints
 
 
     private static async Task<IResult> ListAssignmentsAsync(
-        HelpdeskDbContext db, AssignmentStatus? status, Guid? employeeId, Guid? assetId,
+        HelpdeskDbContext db, AssignmentStatus? status, Guid? employeeId, Guid? locationId, Guid? assetId,
         int? page, int? pageSize, CancellationToken ct)
     {
         var (currentPage, size) = Paging.Normalize(page, pageSize);
@@ -287,6 +300,7 @@ public static class AssetEndpoints
 
         if (status is { } value) query = query.Where(a => a.Status == value);
         if (employeeId is { } employee) query = query.Where(a => a.EmployeeId == employee);
+        if (locationId is { } place) query = query.Where(a => a.LocationId == place);
         if (assetId is { } asset) query = query.Where(a => a.AssetId == asset);
 
         var total = await query.CountAsync(ct);
@@ -294,16 +308,27 @@ public static class AssetEndpoints
             .OrderByDescending(a => a.AssignedAt)
             .Skip((currentPage - 1) * size)
             .Take(size)
-            .Select(a => new AssignmentDto(
-                a.Id, a.AssetId, a.Asset.AssetTag, a.Asset.Name, a.Asset.Category.Name,
-                a.EmployeeId, a.Employee.FullName, a.AssignedAt, a.ExpectedReturnAt, a.ReturnedAt,
-                a.Status, a.ConditionOnDelivery, a.ConditionOnReturn,
-                a.DeliveryActa != null ? a.DeliveryActa.Number : null, a.DeliveryActaId,
-                a.ReturnActa != null ? a.ReturnActa.Number : null, a.ReturnActaId, a.Notes))
+            .Select(ProjectAssignment)
             .ToListAsync(ct);
 
         return TypedResults.Ok(new PagedResult<AssignmentDto>(items, total, currentPage, size));
     }
+
+    /// <summary>
+    /// Proyección de una tenencia, compartida por el listado general, la ficha de la persona y la
+    /// de la ubicación. Vive aquí porque las tres pintan lo mismo y la regla de qué nombre mostrar
+    /// —persona o sitio— no debe escribirse tres veces.
+    /// </summary>
+    internal static readonly Expression<Func<AssetAssignment, AssignmentDto>> ProjectAssignment = a => new AssignmentDto(
+        a.Id, a.AssetId, a.Asset.AssetTag, a.Asset.Name, a.Asset.Category.Name,
+        a.LocationId != null ? CustodyKind.Location : CustodyKind.Employee,
+        a.EmployeeId, a.Employee != null ? a.Employee.FullName : null,
+        a.LocationId, a.Location != null ? a.Location.Name : null,
+        a.Employee != null ? a.Employee.FullName : (a.Location != null ? a.Location.Name : ""),
+        a.AssignedAt, a.ExpectedReturnAt, a.ReturnedAt,
+        a.Status, a.ConditionOnDelivery, a.ConditionOnReturn,
+        a.DeliveryActa != null ? a.DeliveryActa.Number : null, a.DeliveryActaId,
+        a.ReturnActa != null ? a.ReturnActa.Number : null, a.ReturnActaId, a.Notes);
 
     private static void Apply(Asset asset, UpsertAssetRequest request)
     {
@@ -322,7 +347,7 @@ public static class AssetEndpoints
         asset.SupplierName = request.SupplierName;
         asset.InvoiceNumber = request.InvoiceNumber;
         asset.WarrantyUntil = request.WarrantyUntil;
-        asset.Location = request.Location;
+        asset.LocationId = request.LocationId;
         asset.Notes = request.Notes;
         asset.MacAddress = request.MacAddress;
         asset.ImeiOrPhoneNumber = request.ImeiOrPhoneNumber;
@@ -336,12 +361,22 @@ public static class AssetEndpoints
     private static readonly Expression<Func<Asset, AssetDto>> Project = a => new AssetDto(
         a.Id, a.AssetTag, a.Name, a.CategoryId, a.Category.Name, a.Brand, a.Model, a.SerialNumber,
         a.Characteristics, a.Storage, a.Condition, a.Status, a.PurchaseDate, a.PurchaseCost, a.Currency,
-        a.SupplierName, a.InvoiceNumber, a.WarrantyUntil, a.Location, a.Notes,
+        a.SupplierName, a.InvoiceNumber, a.WarrantyUntil,
+        a.LocationId, a.Location != null ? a.Location.Name : null, a.Notes,
         a.CurrentAssignment == null
             ? null
             : new AssignmentSummary(
-                a.CurrentAssignment.Id, a.CurrentAssignment.EmployeeId, a.CurrentAssignment.Employee.FullName,
-                a.CurrentAssignment.Employee.Position, a.CurrentAssignment.AssignedAt,
+                a.CurrentAssignment.Id,
+                a.CurrentAssignment.LocationId != null ? CustodyKind.Location : CustodyKind.Employee,
+                a.CurrentAssignment.EmployeeId,
+                a.CurrentAssignment.Employee != null ? a.CurrentAssignment.Employee.FullName : null,
+                a.CurrentAssignment.Employee != null ? a.CurrentAssignment.Employee.Position : null,
+                a.CurrentAssignment.LocationId,
+                a.CurrentAssignment.Location != null ? a.CurrentAssignment.Location.Name : null,
+                a.CurrentAssignment.Employee != null
+                    ? a.CurrentAssignment.Employee.FullName
+                    : (a.CurrentAssignment.Location != null ? a.CurrentAssignment.Location.Name : ""),
+                a.CurrentAssignment.AssignedAt,
                 a.CurrentAssignment.ExpectedReturnAt,
                 a.CurrentAssignment.DeliveryActa != null ? a.CurrentAssignment.DeliveryActa.Number : null,
                 a.CurrentAssignment.DeliveryActaId));
