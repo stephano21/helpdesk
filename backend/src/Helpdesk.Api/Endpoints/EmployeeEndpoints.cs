@@ -18,6 +18,8 @@ public static class EmployeeEndpoints
         var group = app.MapGroup("/api/employees").WithTags("Empleados").RequireAuthorization(Policies.Technician);
 
         group.MapGet("/", ListAsync);
+        group.MapGet("/summary", GetSummaryAsync);
+        group.MapGet("/export", ExportAsync);
         group.MapGet("/{id:guid}", GetAsync);
         group.MapPost("/", CreateAsync);
         group.MapPut("/{id:guid}", UpdateAsync);
@@ -31,6 +33,22 @@ public static class EmployeeEndpoints
         HelpdeskDbContext db, string? search, EmployeeStatus? status, int? page, int? pageSize, CancellationToken ct)
     {
         var (currentPage, size) = Paging.Normalize(page, pageSize);
+        var query = Filter(db, search, status);
+
+        var total = await query.CountAsync(ct);
+        var items = await query
+            .OrderBy(e => e.FullName)
+            .Skip((currentPage - 1) * size)
+            .Take(size)
+            .Select(Project(db))
+            .ToListAsync(ct);
+
+        return TypedResults.Ok(new PagedResult<EmployeeDto>(items, total, currentPage, size));
+    }
+
+    /// <summary>Filtros del listado, compartidos por el listado, el resumen y la exportación.</summary>
+    private static IQueryable<Employee> Filter(HelpdeskDbContext db, string? search, EmployeeStatus? status)
+    {
         var query = db.Employees.AsNoTracking();
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -45,16 +63,85 @@ public static class EmployeeEndpoints
 
         if (status is { } value) query = query.Where(e => e.Status == value);
 
-        var total = await query.CountAsync(ct);
-        var items = await query
+        return query;
+    }
+
+    private static async Task<IResult> GetSummaryAsync(
+        HelpdeskDbContext db, string? search, EmployeeStatus? status, CancellationToken ct)
+    {
+        var query = Filter(db, search, status);
+
+        var summary = await query
+            .GroupBy(e => 1)
+            .Select(g => new EmployeeListSummary(
+                g.Count(),
+                g.Count(e => e.Status == EmployeeStatus.Active),
+                g.Count(e => e.Status == EmployeeStatus.OnLeave),
+                g.Count(e => e.Status == EmployeeStatus.Inactive),
+                g.Count(e => e.Assignments.Any(a => a.Status == AssignmentStatus.Active)),
+                g.Count(e => e.UserId != null)))
+            .FirstOrDefaultAsync(ct);
+
+        return TypedResults.Ok(summary ?? new EmployeeListSummary(0, 0, 0, 0, 0, 0));
+    }
+
+    private static async Task<IResult> ExportAsync(
+        HelpdeskDbContext db, IExcelExporter excel, ITenantContext tenant,
+        string? search, EmployeeStatus? status, CancellationToken ct)
+    {
+        var company = await db.Companies.AsNoTracking().FirstOrDefaultAsync(c => c.Id == tenant.CompanyId, ct);
+        if (company is null) return TypedResults.Problem("Empresa no encontrada.", statusCode: 400);
+
+        var rows = await Filter(db, search, status)
             .OrderBy(e => e.FullName)
-            .Skip((currentPage - 1) * size)
-            .Take(size)
-            .Select(Project(db))
+            .Take(Paging.MaxExportRows + 1)
+            .Select(e => new
+            {
+                e.Code, e.FullName, e.DocumentId, e.Position, e.Department, e.Email, e.Phone,
+                e.Location, e.Status, e.HireDate, e.TerminationDate,
+                Equipos = e.Assignments.Count(a => a.Status == AssignmentStatus.Active),
+                Portal = e.UserId != null
+            })
             .ToListAsync(ct);
 
-        return TypedResults.Ok(new PagedResult<EmployeeDto>(items, total, currentPage, size));
+        var truncated = rows.Count > Paging.MaxExportRows;
+        if (truncated) rows.RemoveAt(rows.Count - 1);
+
+        var filters = new List<ExcelFilter>();
+        if (!string.IsNullOrWhiteSpace(search)) filters.Add(new ExcelFilter("Búsqueda", search.Trim()));
+        if (status is { } value) filters.Add(new ExcelFilter("Estado", Describe(value)));
+
+        var bytes = excel.Build(new ExcelReport(
+            SheetName: "Personas",
+            Title: "Personas",
+            Company: company.Name,
+            Columns:
+            [
+                new ExcelColumn("Código"), new ExcelColumn("Nombre"), new ExcelColumn("Cédula"),
+                new ExcelColumn("Cargo"), new ExcelColumn("Área"), new ExcelColumn("Correo"),
+                new ExcelColumn("Teléfono"), new ExcelColumn("Ubicación"), new ExcelColumn("Estado"),
+                new ExcelColumn("Ingreso", ExcelFormat.Date), new ExcelColumn("Salida", ExcelFormat.Date),
+                new ExcelColumn("Equipos a cargo", ExcelFormat.Number), new ExcelColumn("Acceso al portal")
+            ],
+            Rows: [.. rows.Select(r => new object?[]
+            {
+                r.Code, r.FullName, r.DocumentId, r.Position, r.Department, r.Email, r.Phone,
+                r.Location, Describe(r.Status), r.HireDate, r.TerminationDate,
+                r.Equipos, r.Portal ? "Sí" : "No"
+            })],
+            Filters: filters,
+            Truncated: truncated));
+
+        return TypedResults.File(bytes, ExcelFileName.ContentType, ExcelFileName.For("personas", company));
     }
+
+    private static string Describe(EmployeeStatus status) => status switch
+    {
+        EmployeeStatus.Active => "Activo",
+        EmployeeStatus.OnLeave => "De licencia",
+        EmployeeStatus.Inactive => "Inactivo",
+        _ => status.ToString()
+    };
 
     private static async Task<IResult> GetAsync(Guid id, HelpdeskDbContext db, CancellationToken ct)
     {

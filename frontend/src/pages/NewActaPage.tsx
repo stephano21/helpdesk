@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
 import { api, errorMessage } from '../lib/api'
-import type { Asset, AssetCondition, AssetStatus, Assignment, CustodyKind, Employee, Location, Paged } from '../lib/types'
+import type { Acta, Asset, AssetCondition, AssetStatus, Assignment, CustodyKind, Employee, Location, Paged } from '../lib/types'
 import { assetConditionLabel, assetStatusLabel } from '../lib/format'
 import { Badge, Button, EmptyState, ErrorNote, Field, Input, Loading, PageHeader, Panel, Tag, Textarea } from '../components/ui'
 import { Combobox, optionsFrom } from '../components/Combobox'
@@ -14,6 +14,9 @@ type Mode = 'entrega' | 'devolucion'
 export default function NewActaPage() {
   const [params] = useSearchParams()
   const navigate = useNavigate()
+
+  // Reemisión: se llega aquí tras anular un acta para corregirla, y se precarga con lo mismo.
+  const replacesId = params.get('reemplaza')
 
   const [mode, setMode] = useState<Mode>(params.get('tipo') === 'devolucion' ? 'devolucion' : 'entrega')
   // La contraparte del acta es una persona o una ubicación de la oficina. Se elige primero porque
@@ -33,6 +36,40 @@ export default function NewActaPage() {
   const [error, setError] = useState<string | null>(null)
 
   const savedSignatures = useSavedSignatures()
+
+  const replaced = useQuery({
+    queryKey: ['acta', replacesId],
+    queryFn: async () => (await api.get<Acta>(`/actas/${replacesId}`)).data,
+    enabled: Boolean(replacesId),
+  })
+
+  // Se copia una sola vez, al llegar los datos: después el formulario es del usuario y no debe
+  // pisarse lo que ya haya corregido.
+  const [prefilled, setPrefilled] = useState(false)
+  useEffect(() => {
+    const anterior = replaced.data
+    if (!anterior || prefilled) return
+
+    setPrefilled(true)
+    setMode(anterior.type === 'Return' ? 'devolucion' : 'entrega')
+    setActaDate(anterior.actaDate.slice(0, 10))
+    setObservations(anterior.observations ?? '')
+
+    if (anterior.locationId) {
+      setCustodyKind('Location')
+      setLocationId(anterior.locationId)
+    } else {
+      setCustodyKind('Employee')
+      // En una entrega el custodio recibe; en una devolución, entrega.
+      setEmployeeId((anterior.type === 'Return' ? anterior.emitterEmployeeId : anterior.receiverEmployeeId) ?? '')
+    }
+
+    // Una entrega se arma con equipos; una devolución, con las tenencias que se cerraron. Al
+    // anular, esas tenencias volvieron a estar abiertas, así que siguen siendo las mismas.
+    setSelectedAssets(anterior.type === 'Return'
+      ? anterior.items.map((i) => i.assignmentId).filter((v): v is string => Boolean(v))
+      : anterior.items.map((i) => i.assetId).filter((v): v is string => Boolean(v)))
+  }, [replaced.data, prefilled])
 
   // La firma predeterminada de TI se preselecciona: es la que se usa en casi todas las actas.
   useEffect(() => {
@@ -92,6 +129,7 @@ export default function NewActaPage() {
         const { data } = await api.post<{ id: string }>('/actas/delivery', {
           employeeId: custodyKind === 'Employee' ? employeeId : null,
           locationId: custodyKind === 'Location' ? locationId : null,
+          replacesActaId: replacesId,
           assetIds: selectedAssets,
           actaDate,
           observations: observations || null,
@@ -105,6 +143,7 @@ export default function NewActaPage() {
       const { data } = await api.post<{ id: string }>('/actas/return', {
         employeeId: custodyKind === 'Employee' ? employeeId : null,
         locationId: custodyKind === 'Location' ? locationId : null,
+        replacesActaId: replacesId,
         actaDate,
         observations: observations || null,
         receiverSignatureId: signatureId,
@@ -163,6 +202,24 @@ export default function NewActaPage() {
             : 'Los equipos vuelven al departamento de TI. Indique en qué estado vuelve cada uno.'
         }
       />
+
+      {replaced.data && (
+        <p
+          className="mb-4 rounded-sm border px-3 py-2 text-[13px]"
+          style={{
+            borderColor: 'color-mix(in oklab, var(--brand) 35%, transparent)',
+            background: 'color-mix(in oklab, var(--brand) 6%, transparent)',
+          }}
+        >
+          Reemplaza a{' '}
+          <Link to={`/actas/${replaced.data.id}`} className="font-semibold hover:underline" style={{ color: 'var(--brand)' }}>
+            {replaced.data.number}
+          </Link>
+          , anulada{replaced.data.voidReason ? ` por «${replaced.data.voidReason}»` : ''}. Se copiaron la persona,
+          los equipos y las observaciones: corrija lo que estaba mal y emítala. La nueva llevará su
+          propio número y las dos quedarán enlazadas.
+        </p>
+      )}
 
       <div className="mb-4 inline-flex rounded-sm border p-0.5" style={{ borderColor: 'var(--line)', background: 'var(--panel)' }} role="tablist">
         {(['entrega', 'devolucion'] as Mode[]).map((value) => (

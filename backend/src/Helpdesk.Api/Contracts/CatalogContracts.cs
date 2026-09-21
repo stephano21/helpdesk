@@ -60,3 +60,7 @@ public record CreateUserRequest(
     CompanyRole Role = CompanyRole.Technician, bool IsSuperAdmin = false, Guid? EmployeeId = null);
 
 public record UpdateUserRequest(string FullName, string? Phone, bool IsActive, CompanyRole? Role);
+
+/// <summary>Cifras del listado de personas con los filtros puestos.</summary>
+public record EmployeeListSummary(
+    int Total, int Active, int OnLeave, int Inactive, int WithAssets, int WithPortalAccess);

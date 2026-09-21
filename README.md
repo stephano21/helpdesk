@@ -23,6 +23,29 @@ sistema reproduce ese formato, con su numeración `ACT-IC-000-001` / `DEV-IC-000
 | **Mesa de ayuda** | Tickets con categoría, prioridad, SLA con horario laboral, responsable, comentarios públicos e internos y adjuntos. |
 | **Integraciones** | Correo IMAP → ticket, API pública con clave, webhooks firmados, bots de Telegram y WhatsApp. |
 | **Portal** | Los empleados abren solicitudes y siguen su avance sin ver el panel interno. |
+| **Listados** | Resumen por filtros sobre cada tabla, paginación con tamaño de página, y exportación a Excel de lo que se está viendo. |
+
+### Duplicar un equipo
+
+Una compra rara vez trae un aparato: trae diez televisores iguales, de la misma factura y con la
+misma garantía. Registrarlos uno a uno es teclear trece veces los mismos datos de compra.
+
+En la ficha de cualquier equipo hay un botón **Duplicar**. Copia marca, modelo, características,
+almacenamiento, condición, ubicación y —lo que más se teclea— los datos de la compra: proveedor,
+factura, costo y garantía. No copia lo que identifica a un aparato concreto: la etiqueta la asigna
+el sistema, y la serie, la MAC y el IMEI son de cada unidad. Tampoco copia el estado: un equipo
+recién registrado está disponible, por mucho que se haya duplicado de uno que estaba asignado.
+
+Dentro del diálogo se pegan las series, **una por línea**, y se crea un equipo por cada una: pegar
+diez crea diez, cada uno con su etiqueta correlativa. Para lo que no lleva serie —un teclado, un
+mouse— basta indicar la cantidad. Si sólo se quiere uno, se escribe una serie y ya.
+
+El lote es **todo o nada**. Si una serie viene repetida dentro del propio lote, o ya existe en la
+empresa, no se crea ninguno y el mensaje dice cuáles son las que chocan. Un lote a medias obliga a
+averiguar cuáles entraron antes de reintentar, que es justo el trabajo que esto viene a ahorrar.
+Las series repetidas dentro del formulario se avisan mientras se escriben, sin llegar al servidor.
+
+El tope es de 100 equipos por alta. `POST /api/assets/bulk` hace lo mismo desde la API.
 
 ### Tipos de equipo
 
@@ -69,6 +92,43 @@ acta como cualquiera; lo que cambia con el cargo son los permisos de lectura, no
 **Ubicación física y custodia son cosas distintas.** Todo equipo puede tener una ubicación en su
 ficha —dónde está—, y eso no implica que el área responda por él: una laptop guardada en la bodega
 de TI está ahí, sin que la bodega la custodie. Poner un equipo en servicio sí fija ambas.
+
+### Listados, resumen y Excel
+
+Las cuatro pantallas de trabajo —equipos, personas, actas y tickets— comparten la misma mecánica.
+
+**El resumen.** Sobre la tabla hay una franja de cifras que se recalcula con los filtros: en equipos
+son el total, los asignados, los que están en servicio, los disponibles, los que están en
+reparación y el valor de compra. Responde «de lo que estoy viendo, ¿cuánto hay de cada cosa?» sin
+obligar a recorrer las páginas. Viaja en su propia consulta (`GET /api/assets/summary` y sus
+equivalentes) y su caché no incluye la página, así que pasar de página no vuelve a calcularla.
+
+**La paginación.** El pie dice siempre cuántas filas hay, cuáles se están viendo y en qué página va,
+aunque quepa todo en una sola —antes el conteo se ocultaba cuando había una única página, que es
+justo cuando uno acaba de filtrar y quiere saber cuántos quedaron—. El tamaño de página se elige
+entre 25, 50, 100 y 200. Los catálogos (tipos de equipo, ubicaciones) llegan enteros de la API y se
+paginan en el navegador; los listados grandes y los usuarios paginan en el servidor.
+
+**El Excel.** El botón *Exportar* baja **lo que se está viendo, con los filtros aplicados y sin el
+límite de página**: si el listado filtrado tiene 340 filas, el archivo trae las 340, no las 25 de la
+pantalla. Cada archivo lleva en su cabecera el título, la empresa, la fecha de generación y los
+filtros que se usaron, para que no haya que adivinar de qué era tres meses después. Las fechas y los
+importes van con formato de celda, no como texto, de modo que Excel los ordena y filtra bien.
+
+El tope es de 20 000 filas por archivo: al alcanzarlo el Excel sale igual, recortado, y lo avisa
+dentro del propio archivo en vez de entregar un listado incompleto en silencio.
+
+| Listado | Resumen | Excel |
+|---|---|---|
+| Equipos | `GET /api/assets/summary` | `GET /api/assets/export` |
+| Personas | `GET /api/employees/summary` | `GET /api/employees/export` |
+| Actas | `GET /api/actas/summary` | `GET /api/actas/export` |
+| Tickets | `GET /api/tickets/summary` | `GET /api/tickets/export` |
+
+Los tres —listado, resumen y exportación— comparten la construcción de la consulta en el backend.
+No es un detalle de estilo: si se separan, la franja dice 40, el Excel trae 38 y nadie sabe cuál
+miente. En tickets eso incluye la restricción del portal —un empleado sólo ve lo suyo—, que de
+quedarse fuera de la exportación sería una fuga de datos.
 
 ### Multiempresa
 
@@ -183,6 +243,27 @@ no se toca: para cambiarla hay que anularla y emitir una nueva.
 **Anulación.** Anular revierte el efecto sobre el inventario: una entrega libera los equipos,
 una devolución vuelve a asignarlos —a la persona o a la ubicación que los tenía—. Sólo lo puede
 hacer un administrador y exige un motivo.
+
+**Corregir los equipos de un acta: anular y reemitir.** A un acta emitida no se le agregan ni se le
+quitan equipos. Es un documento numerado, no un registro: si se le cambia el contenido conservando
+el número, el PDF que alguien ya descargó deja de coincidir con el sistema y se pierde justamente lo
+que las actas existen para dar. La corrección se hace anulando y emitiendo otra, y la serie queda
+contando sola lo que pasó:
+
+```
+ACT-IC-000-047   Anulada   «se coló un equipo que no era»
+                           → Reemplazada por ACT-IC-000-048
+ACT-IC-000-048   Firmada   ← Reemplaza a ACT-IC-000-047
+```
+
+Para que eso no signifique rehacer el acta a mano, el detalle tiene **Anular y reemitir**: pide el
+motivo, anula, y abre la nueva **precargada** con la misma persona o ubicación, los mismos equipos y
+las mismas observaciones. Se corrige lo que estaba mal y se emite. Las dos quedan enlazadas en ambos
+sentidos, y el vínculo se navega desde cualquiera de las dos.
+
+Sólo se reemplaza un acta **anulada** —si la anterior sigue vigente habría dos documentos vivos
+diciendo lo mismo— y sólo **una vez**: un segundo intento sobre la misma acta se rechaza diciendo
+cuál la reemplazó ya.
 
 ### Cargar el histórico en papel
 

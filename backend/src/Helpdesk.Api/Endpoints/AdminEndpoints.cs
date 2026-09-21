@@ -230,20 +230,43 @@ public static class AdminEndpoints
     }
 
     /// <summary>Todos los usuarios del sistema con sus empresas, sin importar cuál esté activa.</summary>
-    private static async Task<IResult> ListAllUsersAsync(HelpdeskDbContext db, ITenantContext tenant, CancellationToken ct)
+    /// <summary>
+    /// Todos los usuarios del grupo, para el superadministrador. Paginado y con búsqueda, igual que
+    /// el listado por empresa: las dos pantallas son la misma y deben devolver la misma forma.
+    /// </summary>
+    private static async Task<IResult> ListAllUsersAsync(
+        HelpdeskDbContext db, ITenantContext tenant,
+        string? search, int? page, int? pageSize, CancellationToken ct)
     {
+        var (currentPage, size) = Paging.Normalize(page, pageSize);
         tenant.SetBypass(true);
 
-        var users = await db.Users.AsNoTracking()
+        var query = db.Users.AsNoTracking().AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = $"%{search.Trim()}%";
+            query = query.Where(u =>
+                EF.Functions.ILike(u.FullName, term) ||
+                EF.Functions.ILike(u.Email, term));
+        }
+
+        var total = await query.CountAsync(ct);
+        var users = await query
             .Include(u => u.Companies).ThenInclude(uc => uc.Company)
             .OrderByDescending(u => u.IsSuperAdmin).ThenBy(u => u.FullName)
+            .Skip((currentPage - 1) * size)
+            .Take(size)
             .ToListAsync(ct);
 
         tenant.SetBypass(false);
 
-        return TypedResults.Ok(users.Select(u => new UserDto(
+        var items = users.Select(u => new UserDto(
             u.Id, u.Email, u.FullName, u.Phone, u.IsActive, u.IsSuperAdmin, u.LastLoginAt,
-            u.Companies.Select(uc => new UserCompanyDto(uc.CompanyId, uc.Company.Name, uc.Role, uc.IsDefault)).ToList())));
+            u.Companies.Select(uc => new UserCompanyDto(uc.CompanyId, uc.Company.Name, uc.Role, uc.IsDefault)).ToList()))
+            .ToList();
+
+        return TypedResults.Ok(new PagedResult<UserDto>(items, total, currentPage, size));
     }
 
     /// <summary>
@@ -375,22 +398,46 @@ public static class AdminEndpoints
         }
     }
 
-    private static async Task<IResult> ListUsersAsync(HttpContext http, HelpdeskDbContext db, ITenantContext tenant, CancellationToken ct)
+    /// <summary>
+    /// Usuarios con acceso a la empresa activa. Va paginado porque en un grupo grande esta lista
+    /// crece sin techo, y con búsqueda por nombre o correo, que es como se busca a una persona.
+    /// </summary>
+    private static async Task<IResult> ListUsersAsync(
+        HttpContext http, HelpdeskDbContext db, ITenantContext tenant,
+        string? search, int? page, int? pageSize, CancellationToken ct)
     {
         var companyId = http.User.CompanyId();
+        var (currentPage, size) = Paging.Normalize(page, pageSize);
+
         tenant.SetBypass(true);
 
-        var users = await db.Users.AsNoTracking()
+        var query = db.Users.AsNoTracking()
+            .Where(u => u.Companies.Any(uc => uc.CompanyId == companyId));
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = $"%{search.Trim()}%";
+            query = query.Where(u =>
+                EF.Functions.ILike(u.FullName, term) ||
+                EF.Functions.ILike(u.Email, term));
+        }
+
+        var total = await query.CountAsync(ct);
+        var users = await query
             .Include(u => u.Companies).ThenInclude(uc => uc.Company)
-            .Where(u => u.Companies.Any(uc => uc.CompanyId == companyId))
             .OrderBy(u => u.FullName)
+            .Skip((currentPage - 1) * size)
+            .Take(size)
             .ToListAsync(ct);
 
         tenant.SetBypass(false);
 
-        return TypedResults.Ok(users.Select(u => new UserDto(
+        var items = users.Select(u => new UserDto(
             u.Id, u.Email, u.FullName, u.Phone, u.IsActive, u.IsSuperAdmin, u.LastLoginAt,
-            u.Companies.Select(uc => new UserCompanyDto(uc.CompanyId, uc.Company.Name, uc.Role, uc.IsDefault)).ToList())));
+            u.Companies.Select(uc => new UserCompanyDto(uc.CompanyId, uc.Company.Name, uc.Role, uc.IsDefault)).ToList()))
+            .ToList();
+
+        return TypedResults.Ok(new PagedResult<UserDto>(items, total, currentPage, size));
     }
 
     private static async Task<IResult> ListTechniciansAsync(HttpContext http, HelpdeskDbContext db, ITenantContext tenant, CancellationToken ct)

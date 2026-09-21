@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, FileText, MapPin } from 'lucide-react'
+import { ArrowLeft, Copy, FileText, MapPin } from 'lucide-react'
 import { api, errorMessage } from '../lib/api'
 import type {
-  Asset, AssetCondition, AssetHistoryEntry, AssetStatus, Assignment, Location,
+  Asset, AssetCategory, AssetCondition, AssetHistoryEntry, AssetStatus, Assignment, Location,
 } from '../lib/types'
 import {
   assetConditionLabel, assetStatusLabel, assignmentStatusLabel, formatDate, formatDateTime, formatMoney,
@@ -12,11 +12,26 @@ import {
 import { Badge, Button, ErrorNote, Eyebrow, Field, Input, Loading, PageHeader, Panel, Tag, Textarea } from '../components/ui'
 import { Combobox, optionsFrom } from '../components/Combobox'
 import { SignaturePicker } from '../components/SignaturePicker'
+import { AssetDialog } from '../components/AssetDialog'
 
 export default function AssetDetailPage() {
   const { id = '' } = useParams()
   const [placing, setPlacing] = useState(false)
   const [releasing, setReleasing] = useState<Assignment | null>(null)
+  const [duplicating, setDuplicating] = useState(false)
+
+  // Sólo hacen falta para el diálogo de duplicar, así que se piden al abrirlo.
+  const categories = useQuery({
+    queryKey: ['asset-categories'],
+    queryFn: async () => (await api.get<AssetCategory[]>('/asset-categories')).data,
+    enabled: duplicating,
+  })
+
+  const locationList = useQuery({
+    queryKey: ['locations'],
+    queryFn: async () => (await api.get<Location[]>('/locations')).data,
+    enabled: duplicating,
+  })
 
   const asset = useQuery({
     queryKey: ['asset', id],
@@ -53,6 +68,12 @@ export default function AssetDetailPage() {
             <Badge tone={item.status === 'Assigned' || item.status === 'InService' ? 'brand' : item.status === 'Available' ? 'good' : 'warning'}>
               {assetStatusLabel[item.status]}
             </Badge>
+            <Button
+              onClick={() => setDuplicating(true)}
+              title="Registrar más equipos iguales copiando estos datos"
+            >
+              <Copy size={14} /> Duplicar
+            </Button>
           </>
         }
       />
@@ -190,6 +211,15 @@ export default function AssetDetailPage() {
           </Panel>
         </div>
       </div>
+
+      {duplicating && categories.data && locationList.data && (
+        <AssetDialog
+          categories={categories.data}
+          locations={locationList.data}
+          duplicateOf={item}
+          onClose={() => setDuplicating(false)}
+        />
+      )}
 
       {placing && <PlaceInServiceDialog assetId={item.id} onClose={() => setPlacing(false)} />}
       {releasing && <RemoveFromServiceDialog assignment={releasing} onClose={() => setReleasing(null)} />}

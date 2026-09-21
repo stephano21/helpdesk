@@ -65,3 +65,7 @@ public record UpsertSlaPolicyRequest(
     string Name, TicketPriority Priority, int FirstResponseMinutes, int ResolutionMinutes,
     bool BusinessHoursOnly = true, TimeOnly? BusinessStart = null, TimeOnly? BusinessEnd = null,
     string BusinessDays = "1,2,3,4,5", bool IsActive = true, bool IsDefault = false);
+
+/// <summary>Cifras del listado de tickets con los filtros puestos.</summary>
+public record TicketListSummary(
+    int Total, int New, int Open, int Pending, int Resolved, int Closed, int Breached);

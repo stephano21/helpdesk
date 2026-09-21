@@ -6,6 +6,7 @@ import type { Company, CompanyOverview, CompanyRole, Employee, MembershipInput, 
 import { roleLabel, ticketPriorityLabel } from '../lib/format'
 import { Badge, Button, ErrorNote, Field, Input, Loading, PageHeader, Panel, Textarea } from '../components/ui'
 import { Combobox, optionsFrom } from '../components/Combobox'
+import { TablePager } from '../components/TablePager'
 import { SignatureManager } from '../components/SignaturePicker'
 import { AssetCategoryManager } from '../components/AssetCategoryManager'
 import { LocationManager } from '../components/LocationManager'
@@ -340,6 +341,9 @@ function SequencesPanel() {
 function UsersSection({ isSuperAdmin }: { isSuperAdmin: boolean }) {
   const queryClient = useQueryClient()
   const [creating, setCreating] = useState(false)
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(25)
   const [form, setForm] = useState({ email: '', fullName: '', password: '', phone: '', role: 'Technician', employeeId: '' })
   const [error, setError] = useState<string | null>(null)
 
@@ -356,8 +360,11 @@ function UsersSection({ isSuperAdmin }: { isSuperAdmin: boolean }) {
 
   // El superadmin ve a todos los usuarios del grupo; un admin de empresa sólo a los suyos.
   const users = useQuery({
-    queryKey: ['users', isSuperAdmin],
-    queryFn: async () => (await api.get<UserAccount[]>(isSuperAdmin ? '/users/all' : '/users')).data,
+    queryKey: ['users', isSuperAdmin, search, page, pageSize],
+    queryFn: async () =>
+      (await api.get<Paged<UserAccount>>(isSuperAdmin ? '/users/all' : '/users', {
+        params: { search: search || undefined, page, pageSize },
+      })).data,
   })
 
   const create = useMutation({
@@ -375,7 +382,18 @@ function UsersSection({ isSuperAdmin }: { isSuperAdmin: boolean }) {
     <div className="max-w-4xl space-y-4">
       <Panel
         title="Usuarios con acceso"
-        action={<Button variant="primary" onClick={() => setCreating((open) => !open)}><Plus size={14} /> Agregar usuario</Button>}
+        action={
+          <div className="flex items-center gap-2">
+            <Input
+              placeholder="Nombre o correo"
+              value={search}
+              onChange={(e) => { setSearch(e.target.value); setPage(1) }}
+              aria-label="Buscar usuarios"
+              className="w-[200px]"
+            />
+            <Button variant="primary" onClick={() => setCreating((open) => !open)}><Plus size={14} /> Agregar usuario</Button>
+          </div>
+        }
       >
         {creating && (
           <form
@@ -439,7 +457,7 @@ function UsersSection({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                 <tr><th>Nombre</th><th>Correo</th><th>Empresas y rol</th><th>Estado</th>{isSuperAdmin && <th />}</tr>
               </thead>
               <tbody>
-                {users.data?.map((user) => (
+                {users.data?.items.map((user) => (
                   <tr key={user.id}>
                     <td>
                       <span className="flex items-center gap-2 font-semibold">
@@ -472,6 +490,17 @@ function UsersSection({ isSuperAdmin }: { isSuperAdmin: boolean }) {
           </div>
         )}
       </Panel>
+
+      {users.data && (
+        <TablePager
+          total={users.data.total}
+          page={users.data.page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(size) => { setPageSize(size); setPage(1) }}
+          noun="usuarios"
+        />
+      )}
 
       {editing && <MembershipDialog user={editing} onClose={() => setEditing(null)} />}
     </div>

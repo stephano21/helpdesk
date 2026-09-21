@@ -188,6 +188,8 @@ export interface ActaItem {
   serialNumber: string | null
   condition: string
   quantity: number
+  /** Tenencia que abrió o cerró esta línea. La necesita la reemisión de una devolución. */
+  assignmentId: string | null
 }
 
 export interface Acta {
@@ -207,6 +209,15 @@ export interface Acta {
   /** Ubicación por la que se firmó, cuando el acta formaliza una custodia de área. */
   locationId: string | null
   locationName: string | null
+  /** Las partes, para poder reemitir el acta con los mismos datos. */
+  emitterEmployeeId: string | null
+  receiverEmployeeId: string | null
+  /** Acta anulada a la que ésta sustituye. */
+  replacesActaId: string | null
+  replacesActaNumber: string | null
+  /** Acta que sustituyó a ésta, si se corrigió emitiendo otra. */
+  replacedByActaId: string | null
+  replacedByActaNumber: string | null
   issuedAt: string | null
   emitterSignedAt: string | null
   receiverSignedAt: string | null
@@ -664,3 +675,45 @@ export interface BackupStatus {
   lastCompletedAt: string | null
 }
 
+
+/* ---------- Resúmenes de listado ----------
+   Cifras del listado con los filtros puestos, para la franja que va sobre la tabla. No incluyen
+   la página: no dependen de ella, y por eso viajan en su propia consulta. */
+
+export interface AssetListSummary {
+  total: number
+  available: number
+  assigned: number
+  inService: number
+  inRepair: number
+  retired: number
+  totalValue: number
+}
+
+export interface EmployeeListSummary {
+  total: number
+  active: number
+  onLeave: number
+  inactive: number
+  withAssets: number
+  withPortalAccess: number
+}
+
+export interface ActaListSummary {
+  total: number
+  deliveries: number
+  returns: number
+  signed: number
+  pendingSignature: number
+  voided: number
+}
+
+export interface TicketListSummary {
+  total: number
+  new: number
+  open: number
+  pending: number
+  resolved: number
+  closed: number
+  breached: number
+}

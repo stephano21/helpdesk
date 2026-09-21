@@ -47,3 +47,38 @@ public record AssignmentDto(
     DateTimeOffset? ReturnedAt, AssignmentStatus Status, AssetCondition ConditionOnDelivery,
     AssetCondition? ConditionOnReturn, string? DeliveryActaNumber, Guid? DeliveryActaId,
     string? ReturnActaNumber, Guid? ReturnActaId, string? Notes);
+
+/// <summary>
+/// Cifras del listado de equipos con los filtros puestos. Alimenta la franja que va sobre la
+/// tabla; no incluye la página, porque no depende de ella.
+/// </summary>
+public record AssetListSummary(
+    int Total, int Available, int Assigned, int InService, int InRepair, int Retired, decimal TotalValue);
+
+/// <summary>
+/// Alta de varios equipos iguales de una misma compra —diez televisores de la misma factura—.
+/// Los datos comunes viajan una vez; lo que distingue a cada aparato va en <see cref="Units"/>.
+///
+/// Si el tipo no exige serie basta con <see cref="Quantity"/>: se crean esas unidades sin más. Si
+/// la exige, hay que mandar una entrada por equipo con su serie, porque dos equipos con la misma
+/// serie no son dos equipos.
+/// </summary>
+public record BulkCreateAssetsRequest(
+    string Name, Guid CategoryId, string? Brand = null, string? Model = null,
+    string? Characteristics = null, string? Storage = null,
+    AssetCondition Condition = AssetCondition.Good,
+    DateOnly? PurchaseDate = null, decimal? PurchaseCost = null, string Currency = "USD",
+    string? SupplierName = null, string? InvoiceNumber = null, DateOnly? WarrantyUntil = null,
+    Guid? LocationId = null, string? Notes = null,
+    /// <summary>Una entrada por equipo. Manda sobre Quantity cuando viene con contenido.</summary>
+    IReadOnlyList<AssetUnitRequest>? Units = null,
+    /// <summary>Cuántos crear cuando no hay datos que distingan a cada uno.</summary>
+    int Quantity = 1);
+
+/// <summary>Lo único que cambia entre dos equipos idénticos recién comprados.</summary>
+public record AssetUnitRequest(
+    string? SerialNumber = null, string? MacAddress = null, string? ImeiOrPhoneNumber = null);
+
+public record BulkCreateAssetsResult(int Created, IReadOnlyList<CreatedAssetDto> Assets);
+
+public record CreatedAssetDto(Guid Id, string AssetTag, string? SerialNumber);

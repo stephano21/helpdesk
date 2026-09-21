@@ -47,6 +47,15 @@ public class Acta : BaseEntity, ICompanyScoped
     public string DeclarationText { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Acta anulada a la que ésta sustituye. Corregir un acta emitida no es editarla —es un
+    /// documento numerado, no un registro—: se anula y se emite otra, y este vínculo deja dicho
+    /// cuál reemplaza a cuál. Sólo se guarda este sentido; el contrario es una consulta, para que
+    /// no puedan contradecirse.
+    /// </summary>
+    public Guid? ReplacesActaId { get; set; }
+    public Acta? ReplacesActa { get; set; }
+
     public ActaStatus Status { get; set; } = ActaStatus.Draft;
     public DateTimeOffset? IssuedAt { get; set; }
 

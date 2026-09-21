@@ -128,6 +128,11 @@ public class ActaConfig : IEntityTypeConfiguration<Acta>
         e.HasOne(x => x.EmitterEmployee).WithMany().HasForeignKey(x => x.EmitterEmployeeId).OnDelete(DeleteBehavior.SetNull);
         e.HasOne(x => x.ReceiverEmployee).WithMany().HasForeignKey(x => x.ReceiverEmployeeId).OnDelete(DeleteBehavior.SetNull);
         e.HasOne(x => x.Location).WithMany().HasForeignKey(x => x.LocationId).OnDelete(DeleteBehavior.SetNull);
+
+        // Restrict: el acta anulada es la prueba de por qué existe la nueva, así que no se borra
+        // por debajo. Las actas no se borran nunca, pero la regla queda dicha en el esquema.
+        e.HasOne(x => x.ReplacesActa).WithMany().HasForeignKey(x => x.ReplacesActaId).OnDelete(DeleteBehavior.Restrict);
+        e.HasIndex(x => x.ReplacesActaId);
     }
 }
 

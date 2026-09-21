@@ -19,6 +19,8 @@ public static class TicketEndpoints
         var group = app.MapGroup("/api/tickets").WithTags("Tickets").RequireAuthorization(Policies.Member);
 
         group.MapGet("/", ListAsync);
+        group.MapGet("/summary", GetSummaryAsync);
+        group.MapGet("/export", ExportAsync);
         group.MapGet("/{id:guid}", GetAsync);
         group.MapPost("/", CreateAsync);
         group.MapPut("/{id:guid}", UpdateAsync).RequireAuthorization(Policies.Technician);
@@ -46,6 +48,39 @@ public static class TicketEndpoints
         int? page, int? pageSize, CancellationToken ct)
     {
         var (currentPage, size) = Paging.Normalize(page, pageSize);
+        var query = await FilterAsync(db, currentUser, status, priority, categoryId, assignedToUserId,
+            requesterEmployeeId, assetId, search, onlyOpen, mine, ct);
+
+        var total = await query.CountAsync(ct);
+        var items = await query
+            .OrderByDescending(t => t.Priority)
+            .ThenByDescending(t => t.CreatedAt)
+            .Skip((currentPage - 1) * size)
+            .Take(size)
+            .Select(t => new TicketListItem(
+                t.Id, t.Number, t.Subject, t.Status, t.Priority, t.Source,
+                t.Category != null ? t.Category.Name : null,
+                t.Category != null ? t.Category.Color : null,
+                t.RequesterName,
+                t.AssignedToUser != null ? t.AssignedToUser.FullName : null,
+                t.Asset != null ? t.Asset.AssetTag : null,
+                t.CreatedAt, t.ResolutionDueAt, t.FirstResponseBreached, t.ResolutionBreached))
+            .ToListAsync(ct);
+
+        return TypedResults.Ok(new PagedResult<TicketListItem>(items, total, currentPage, size));
+    }
+
+    /// <summary>
+    /// Filtros del listado, compartidos por el listado, el resumen y la exportación. Es async
+    /// porque la restricción del portal —un empleado sólo ve lo suyo— exige resolver antes su
+    /// ficha, y esa restricción no puede quedarse fuera de la exportación: sería una fuga.
+    /// </summary>
+    private static async Task<IQueryable<Ticket>> FilterAsync(
+        HelpdeskDbContext db, ICurrentUser currentUser,
+        TicketStatus? status, TicketPriority? priority, Guid? categoryId, Guid? assignedToUserId,
+        Guid? requesterEmployeeId, Guid? assetId, string? search, bool? onlyOpen, bool? mine,
+        CancellationToken ct)
+    {
         var query = db.Tickets.AsNoTracking();
 
         // Un empleado del portal sólo ve los tickets que él mismo abrió.
@@ -80,24 +115,126 @@ public static class TicketEndpoints
                 EF.Functions.ILike(t.RequesterName, term));
         }
 
-        var total = await query.CountAsync(ct);
-        var items = await query
-            .OrderByDescending(t => t.Priority)
-            .ThenByDescending(t => t.CreatedAt)
-            .Skip((currentPage - 1) * size)
-            .Take(size)
-            .Select(t => new TicketListItem(
-                t.Id, t.Number, t.Subject, t.Status, t.Priority, t.Source,
-                t.Category != null ? t.Category.Name : null,
-                t.Category != null ? t.Category.Color : null,
-                t.RequesterName,
-                t.AssignedToUser != null ? t.AssignedToUser.FullName : null,
-                t.Asset != null ? t.Asset.AssetTag : null,
-                t.CreatedAt, t.ResolutionDueAt, t.FirstResponseBreached, t.ResolutionBreached))
+        return query;
+    }
+
+    private static async Task<IResult> GetSummaryAsync(
+        HelpdeskDbContext db, ICurrentUser currentUser,
+        TicketStatus? status, TicketPriority? priority, Guid? categoryId, Guid? assignedToUserId,
+        Guid? requesterEmployeeId, Guid? assetId, string? search, bool? onlyOpen, bool? mine,
+        CancellationToken ct)
+    {
+        var query = await FilterAsync(db, currentUser, status, priority, categoryId, assignedToUserId,
+            requesterEmployeeId, assetId, search, onlyOpen, mine, ct);
+
+        var summary = await query
+            .GroupBy(t => 1)
+            .Select(g => new TicketListSummary(
+                g.Count(),
+                g.Count(t => t.Status == TicketStatus.New),
+                g.Count(t => t.Status == TicketStatus.Open),
+                g.Count(t => t.Status == TicketStatus.Pending || t.Status == TicketStatus.OnHold),
+                g.Count(t => t.Status == TicketStatus.Resolved),
+                g.Count(t => t.Status == TicketStatus.Closed),
+                // El incumplimiento sólo cuenta mientras el ticket sigue vivo: uno cerrado tarde ya
+                // no es un pendiente, es historia.
+                g.Count(t => (t.FirstResponseBreached || t.ResolutionBreached) &&
+                             t.Status != TicketStatus.Closed && t.Status != TicketStatus.Cancelled)))
+            .FirstOrDefaultAsync(ct);
+
+        return TypedResults.Ok(summary ?? new TicketListSummary(0, 0, 0, 0, 0, 0, 0));
+    }
+
+    private static async Task<IResult> ExportAsync(
+        HelpdeskDbContext db, ICurrentUser currentUser, IExcelExporter excel, ITenantContext tenant,
+        TicketStatus? status, TicketPriority? priority, Guid? categoryId, Guid? assignedToUserId,
+        Guid? requesterEmployeeId, Guid? assetId, string? search, bool? onlyOpen, bool? mine,
+        CancellationToken ct)
+    {
+        var company = await db.Companies.AsNoTracking().FirstOrDefaultAsync(c => c.Id == tenant.CompanyId, ct);
+        if (company is null) return TypedResults.Problem("Empresa no encontrada.", statusCode: 400);
+
+        var query = await FilterAsync(db, currentUser, status, priority, categoryId, assignedToUserId,
+            requesterEmployeeId, assetId, search, onlyOpen, mine, ct);
+
+        var rows = await query
+            .OrderByDescending(t => t.CreatedAt)
+            .Take(Paging.MaxExportRows + 1)
+            .Select(t => new
+            {
+                t.Number, t.Subject, t.Status, t.Priority, t.Source,
+                Category = t.Category != null ? t.Category.Name : null,
+                t.RequesterName, t.RequesterEmail,
+                Assignee = t.AssignedToUser != null ? t.AssignedToUser.FullName : null,
+                Equipo = t.Asset != null ? t.Asset.AssetTag : null,
+                t.CreatedAt, t.FirstResponseDueAt, t.ResolutionDueAt, t.ResolvedAt, t.ClosedAt,
+                t.FirstResponseBreached, t.ResolutionBreached
+            })
             .ToListAsync(ct);
 
-        return TypedResults.Ok(new PagedResult<TicketListItem>(items, total, currentPage, size));
+        var truncated = rows.Count > Paging.MaxExportRows;
+        if (truncated) rows.RemoveAt(rows.Count - 1);
+
+        var filters = new List<ExcelFilter>();
+        if (!string.IsNullOrWhiteSpace(search)) filters.Add(new ExcelFilter("Búsqueda", search.Trim()));
+        if (status is { } st) filters.Add(new ExcelFilter("Estado", Describe(st)));
+        if (priority is { } pr) filters.Add(new ExcelFilter("Prioridad", Describe(pr)));
+        if (onlyOpen == true) filters.Add(new ExcelFilter("Sólo abiertos", "Sí"));
+        if (mine == true) filters.Add(new ExcelFilter("Asignados a mí", "Sí"));
+        if (categoryId is { } c)
+            filters.Add(new ExcelFilter("Cola", await AssetEndpoints.NameOfAsync(
+                db.TicketCategories.Where(x => x.Id == c).Select(x => x.Name), ct)));
+
+        var bytes = excel.Build(new ExcelReport(
+            SheetName: "Tickets",
+            Title: "Tickets de soporte",
+            Company: company.Name,
+            Columns:
+            [
+                new ExcelColumn("Número"), new ExcelColumn("Asunto"), new ExcelColumn("Estado"),
+                new ExcelColumn("Prioridad"), new ExcelColumn("Canal"), new ExcelColumn("Cola"),
+                new ExcelColumn("Solicitante"), new ExcelColumn("Correo"), new ExcelColumn("Responsable"),
+                new ExcelColumn("Equipo"),
+                new ExcelColumn("Creado", ExcelFormat.DateTime),
+                new ExcelColumn("Vence 1.ª respuesta", ExcelFormat.DateTime),
+                new ExcelColumn("Vence resolución", ExcelFormat.DateTime),
+                new ExcelColumn("Resuelto", ExcelFormat.DateTime),
+                new ExcelColumn("Cerrado", ExcelFormat.DateTime),
+                new ExcelColumn("Incumplió SLA")
+            ],
+            Rows: [.. rows.Select(r => new object?[]
+            {
+                r.Number, r.Subject, Describe(r.Status), Describe(r.Priority), r.Source.ToString(),
+                r.Category, r.RequesterName, r.RequesterEmail, r.Assignee, r.Equipo,
+                r.CreatedAt, r.FirstResponseDueAt, r.ResolutionDueAt, r.ResolvedAt, r.ClosedAt,
+                r.FirstResponseBreached || r.ResolutionBreached ? "Sí" : "No"
+            })],
+            Filters: filters,
+            Truncated: truncated));
+
+        return TypedResults.File(bytes, ExcelFileName.ContentType, ExcelFileName.For("tickets", company));
     }
+
+    private static string Describe(TicketStatus status) => status switch
+    {
+        TicketStatus.New => "Nuevo",
+        TicketStatus.Open => "Abierto",
+        TicketStatus.Pending => "En espera",
+        TicketStatus.OnHold => "Pausado",
+        TicketStatus.Resolved => "Resuelto",
+        TicketStatus.Closed => "Cerrado",
+        TicketStatus.Cancelled => "Anulado",
+        _ => status.ToString()
+    };
+
+    private static string Describe(TicketPriority priority) => priority switch
+    {
+        TicketPriority.Low => "Baja",
+        TicketPriority.Medium => "Media",
+        TicketPriority.High => "Alta",
+        TicketPriority.Critical => "Crítica",
+        _ => priority.ToString()
+    };
 
     private static async Task<IResult> GetAsync(Guid id, HelpdeskDbContext db, ICurrentUser currentUser, CancellationToken ct)
     {

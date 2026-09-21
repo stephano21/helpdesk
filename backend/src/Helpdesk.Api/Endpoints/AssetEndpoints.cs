@@ -24,8 +24,11 @@ public static class AssetEndpoints
 
         var group = app.MapGroup("/api/assets").WithTags("Equipos").RequireAuthorization(Policies.Technician);
         group.MapGet("/", ListAsync);
+        group.MapGet("/summary", GetSummaryAsync);
+        group.MapGet("/export", ExportAsync);
         group.MapGet("/{id:guid}", GetAsync);
         group.MapPost("/", CreateAsync);
+        group.MapPost("/bulk", BulkCreateAsync);
         group.MapPut("/{id:guid}", UpdateAsync);
         group.MapDelete("/{id:guid}", DeleteAsync).RequireAuthorization(Policies.CompanyAdmin);
         group.MapGet("/{id:guid}/history", GetHistoryAsync);
@@ -134,6 +137,28 @@ public static class AssetEndpoints
         Guid? locationId, int? page, int? pageSize, CancellationToken ct)
     {
         var (currentPage, size) = Paging.Normalize(page, pageSize);
+        var query = Filter(db, search, status, categoryId, employeeId, locationId);
+
+        var total = await query.CountAsync(ct);
+        var items = await query
+            .OrderBy(a => a.AssetTag)
+            .Skip((currentPage - 1) * size)
+            .Take(size)
+            .Select(Project)
+            .ToListAsync(ct);
+
+        return TypedResults.Ok(new PagedResult<AssetDto>(items, total, currentPage, size));
+    }
+
+    /// <summary>
+    /// Los filtros del listado, en un solo sitio. El listado, el resumen y la exportación tienen
+    /// que responder sobre exactamente el mismo conjunto: si se separan, el resumen dice 40 y el
+    /// Excel trae 38 y nadie sabe cuál miente.
+    /// </summary>
+    private static IQueryable<Asset> Filter(
+        HelpdeskDbContext db, string? search, AssetStatus? status,
+        Guid? categoryId, Guid? employeeId, Guid? locationId)
+    {
         var query = db.Assets.AsNoTracking();
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -157,16 +182,131 @@ public static class AssetEndpoints
         // servicio como la laptop que espera en la bodega.
         if (locationId is { } place) query = query.Where(a => a.LocationId == place);
 
-        var total = await query.CountAsync(ct);
-        var items = await query
+        return query;
+    }
+
+    /// <summary>
+    /// Cifras del listado tal como está filtrado. Va aparte del listado a propósito: así cambiar de
+    /// página no vuelve a calcular los totales, que no dependen de la página.
+    /// </summary>
+    private static async Task<IResult> GetSummaryAsync(
+        HelpdeskDbContext db, string? search, AssetStatus? status, Guid? categoryId, Guid? employeeId,
+        Guid? locationId, CancellationToken ct)
+    {
+        var query = Filter(db, search, status, categoryId, employeeId, locationId);
+
+        var summary = await query
+            .GroupBy(a => 1)
+            .Select(g => new AssetListSummary(
+                g.Count(),
+                g.Count(a => a.Status == AssetStatus.Available),
+                g.Count(a => a.Status == AssetStatus.Assigned),
+                g.Count(a => a.Status == AssetStatus.InService),
+                g.Count(a => a.Status == AssetStatus.InRepair),
+                g.Count(a => a.Status == AssetStatus.Retired),
+                g.Sum(a => a.PurchaseCost ?? 0)))
+            .FirstOrDefaultAsync(ct);
+
+        // Sin filas no hay grupo: el listado vacío también tiene que contestar algo.
+        return TypedResults.Ok(summary ?? new AssetListSummary(0, 0, 0, 0, 0, 0, 0));
+    }
+
+    private static async Task<IResult> ExportAsync(
+        HttpContext http, HelpdeskDbContext db, IExcelExporter excel, ITenantContext tenant,
+        string? search, AssetStatus? status, Guid? categoryId, Guid? employeeId, Guid? locationId,
+        CancellationToken ct)
+    {
+        var company = await db.Companies.AsNoTracking().FirstOrDefaultAsync(c => c.Id == tenant.CompanyId, ct);
+        if (company is null) return TypedResults.Problem("Empresa no encontrada.", statusCode: 400);
+
+        var query = Filter(db, search, status, categoryId, employeeId, locationId);
+
+        // Se pide una fila de más para saber si el tope recortó el listado, sin contar dos veces.
+        var rows = await query
             .OrderBy(a => a.AssetTag)
-            .Skip((currentPage - 1) * size)
-            .Take(size)
-            .Select(Project)
+            .Take(Paging.MaxExportRows + 1)
+            .Select(a => new
+            {
+                a.AssetTag, a.Name, Category = a.Category.Name, a.Brand, a.Model, a.SerialNumber,
+                a.Characteristics, a.Storage, a.Status, a.Condition,
+                Custodian = a.CurrentAssignment == null
+                    ? null
+                    : a.CurrentAssignment.Employee != null
+                        ? a.CurrentAssignment.Employee.FullName
+                        : a.CurrentAssignment.Location!.Name,
+                Location = a.Location != null ? a.Location.Name : null,
+                a.PurchaseDate, a.PurchaseCost, a.SupplierName, a.InvoiceNumber, a.WarrantyUntil
+            })
             .ToListAsync(ct);
 
-        return TypedResults.Ok(new PagedResult<AssetDto>(items, total, currentPage, size));
+        var truncated = rows.Count > Paging.MaxExportRows;
+        if (truncated) rows.RemoveAt(rows.Count - 1);
+
+        var filters = new List<ExcelFilter>();
+        if (!string.IsNullOrWhiteSpace(search)) filters.Add(new ExcelFilter("Búsqueda", search.Trim()));
+        if (status is { } s) filters.Add(new ExcelFilter("Estado", Describe(s)));
+        if (categoryId is { } c)
+            filters.Add(new ExcelFilter("Tipo", await NameOfAsync(db.AssetCategories.Where(x => x.Id == c).Select(x => x.Name), ct)));
+        if (employeeId is { } e)
+            filters.Add(new ExcelFilter("Custodio", await NameOfAsync(db.Employees.Where(x => x.Id == e).Select(x => x.FullName), ct)));
+        if (locationId is { } l)
+            filters.Add(new ExcelFilter("Ubicación", await NameOfAsync(db.Locations.Where(x => x.Id == l).Select(x => x.Name), ct)));
+
+        var bytes = excel.Build(new ExcelReport(
+            SheetName: "Equipos",
+            Title: "Equipos",
+            Company: company.Name,
+            Columns:
+            [
+                new ExcelColumn("Etiqueta"), new ExcelColumn("Equipo"), new ExcelColumn("Tipo"),
+                new ExcelColumn("Marca"), new ExcelColumn("Modelo"), new ExcelColumn("Serie"),
+                new ExcelColumn("Características"), new ExcelColumn("Almacenamiento"),
+                new ExcelColumn("Estado"), new ExcelColumn("Condición"), new ExcelColumn("Custodio"),
+                new ExcelColumn("Ubicación"),
+                new ExcelColumn("Comprado", ExcelFormat.Date),
+                new ExcelColumn("Costo", ExcelFormat.Money),
+                new ExcelColumn("Proveedor"), new ExcelColumn("Factura"),
+                new ExcelColumn("Garantía hasta", ExcelFormat.Date)
+            ],
+            Rows: [.. rows.Select(r => new object?[]
+            {
+                r.AssetTag, r.Name, r.Category, r.Brand, r.Model, r.SerialNumber,
+                r.Characteristics, r.Storage, Describe(r.Status), Describe(r.Condition),
+                r.Custodian, r.Location, r.PurchaseDate, r.PurchaseCost,
+                r.SupplierName, r.InvoiceNumber, r.WarrantyUntil
+            })],
+            Filters: filters,
+            Truncated: truncated));
+
+        return TypedResults.File(bytes, ExcelFileName.ContentType, ExcelFileName.For("equipos", company));
     }
+
+    /// <summary>Nombre legible del filtro para la cabecera del Excel; si ya no existe, se dice así.</summary>
+    internal static async Task<string> NameOfAsync(IQueryable<string> query, CancellationToken ct) =>
+        await query.FirstOrDefaultAsync(ct) ?? "(no encontrado)";
+
+    internal static string Describe(AssetStatus status) => status switch
+    {
+        AssetStatus.Available => "Disponible",
+        AssetStatus.Assigned => "Asignado",
+        AssetStatus.InService => "En servicio",
+        AssetStatus.InRepair => "En reparación",
+        AssetStatus.Reserved => "Reservado",
+        AssetStatus.Retired => "Dado de baja",
+        AssetStatus.Lost => "Extraviado",
+        AssetStatus.Stolen => "Robado",
+        _ => status.ToString()
+    };
+
+    internal static string Describe(AssetCondition condition) => condition switch
+    {
+        AssetCondition.New => "Nuevo",
+        AssetCondition.Good => "Bueno",
+        AssetCondition.Fair => "Regular",
+        AssetCondition.Poor => "Malo",
+        AssetCondition.Damaged => "Dañado",
+        _ => condition.ToString()
+    };
 
     private static async Task<IResult> GetAsync(Guid id, HelpdeskDbContext db, CancellationToken ct)
     {
@@ -202,6 +342,148 @@ public static class AssetEndpoints
         await db.SaveChangesAsync(ct);
         return TypedResults.Created($"/api/assets/{asset.Id}", new { asset.Id });
     }
+
+    /// <summary>
+    /// Máximo de equipos por alta múltiple. Una compra de más de cien aparatos iguales de golpe no
+    /// existe en la práctica, y el tope evita que un cero de más genere mil etiquetas.
+    /// </summary>
+    private const int MaxBulkAssets = 100;
+
+    /// <summary>
+    /// Registra varios equipos iguales de una vez. O todos o ninguno: si una serie está repetida,
+    /// no se crea nada. Un lote a medias es peor que ninguno, porque obliga a averiguar cuáles
+    /// entraron antes de reintentar.
+    /// </summary>
+    private static async Task<IResult> BulkCreateAsync(
+        BulkCreateAssetsRequest request, HelpdeskDbContext db, ICurrentUser currentUser,
+        ITenantContext tenant, INumberSequenceService sequences, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.Name))
+            return TypedResults.Problem("El nombre del equipo es obligatorio.", statusCode: 400);
+
+        var category = await db.AssetCategories.FirstOrDefaultAsync(c => c.Id == request.CategoryId, ct);
+        if (category is null) return TypedResults.Problem("El tipo de equipo no existe.", statusCode: 400);
+
+        var company = await db.Companies.FirstOrDefaultAsync(c => c.Id == tenant.CompanyId, ct);
+        if (company is null) return TypedResults.Problem("Empresa no encontrada.", statusCode: 400);
+
+        // Las unidades mandan sobre la cantidad: si vinieron series, hay tantos equipos como series.
+        var units = request.Units is { Count: > 0 }
+            ? [.. request.Units]
+            : Enumerable.Range(0, request.Quantity).Select(_ => new AssetUnitRequest()).ToList();
+
+        if (units.Count is < 1)
+            return TypedResults.Problem("Indique al menos un equipo.", statusCode: 400);
+
+        if (units.Count > MaxBulkAssets)
+            return TypedResults.Problem(
+                $"No se pueden registrar más de {MaxBulkAssets} equipos de una vez; llegaron {units.Count}.",
+                statusCode: 400);
+
+        if (Validate(category, units) is { } problem) return problem;
+
+        // Se comprueba contra la base antes de consumir etiquetas: así un choque de series no deja
+        // huecos en la numeración.
+        var serials = units
+            .Select(u => u.SerialNumber?.Trim())
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Select(v => v!)
+            .ToList();
+
+        if (serials.Count > 0)
+        {
+            var taken = await db.Assets
+                .Where(a => a.SerialNumber != null && serials.Contains(a.SerialNumber))
+                .Select(a => a.SerialNumber!)
+                .ToListAsync(ct);
+
+            if (taken.Count > 0)
+                return TypedResults.Problem(
+                    $"Ya hay equipos registrados con estas series: {string.Join(", ", taken)}.",
+                    statusCode: 400);
+        }
+
+        var created = new List<CreatedAssetDto>(units.Count);
+
+        foreach (var unit in units)
+        {
+            var asset = new Asset
+            {
+                AssetTag = await sequences.NextAssetTagAsync(company, category, ct),
+                Name = request.Name.Trim(),
+                CategoryId = request.CategoryId,
+                Brand = request.Brand,
+                Model = request.Model,
+                Characteristics = request.Characteristics,
+                Storage = request.Storage,
+                Condition = request.Condition,
+                // Un equipo recién registrado no lo tiene nadie, por mucho que se copie de otro
+                // que sí estaba asignado.
+                Status = AssetStatus.Available,
+                PurchaseDate = request.PurchaseDate,
+                PurchaseCost = request.PurchaseCost,
+                Currency = request.Currency,
+                SupplierName = request.SupplierName,
+                InvoiceNumber = request.InvoiceNumber,
+                WarrantyUntil = request.WarrantyUntil,
+                LocationId = request.LocationId,
+                Notes = request.Notes,
+                SerialNumber = Clean(unit.SerialNumber),
+                MacAddress = Clean(unit.MacAddress),
+                ImeiOrPhoneNumber = Clean(unit.ImeiOrPhoneNumber)
+            };
+
+            db.Assets.Add(asset);
+
+            db.AssetEvents.Add(new AssetEvent
+            {
+                AssetId = asset.Id,
+                Type = AssetEventType.Created,
+                Description = units.Count == 1
+                    ? $"Equipo registrado con etiqueta {asset.AssetTag}"
+                    : $"Equipo registrado con etiqueta {asset.AssetTag}, en un alta de {units.Count} equipos",
+                PerformedBy = currentUser.FullName
+            });
+
+            created.Add(new CreatedAssetDto(asset.Id, asset.AssetTag, asset.SerialNumber));
+        }
+
+        // Un solo SaveChanges: EF lo envuelve en una transacción, así que o entran los diez o ninguno.
+        await db.SaveChangesAsync(ct);
+
+        return TypedResults.Ok(new BulkCreateAssetsResult(created.Count, created));
+    }
+
+    /// <summary>Reglas del lote: serie obligatoria cuando el tipo la exige, y ninguna repetida dentro del propio lote.</summary>
+    private static IResult? Validate(AssetCategory category, IReadOnlyList<AssetUnitRequest> units)
+    {
+        if (category.RequiresSerial)
+        {
+            var sinSerie = units.Count(u => string.IsNullOrWhiteSpace(u.SerialNumber));
+            if (sinSerie > 0)
+                return TypedResults.Problem(
+                    $"El tipo «{category.Name}» exige número de serie y {sinSerie} de los {units.Count} equipos no lo trae.",
+                    statusCode: 400);
+        }
+
+        var repetidas = units
+            .Select(u => u.SerialNumber?.Trim())
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .GroupBy(v => v, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key!)
+            .ToList();
+
+        if (repetidas.Count > 0)
+            return TypedResults.Problem(
+                $"Hay series repetidas dentro del mismo lote: {string.Join(", ", repetidas)}.",
+                statusCode: 400);
+
+        return null;
+    }
+
+    private static string? Clean(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static async Task<IResult> UpdateAsync(
         Guid id, UpsertAssetRequest request, HelpdeskDbContext db, ICurrentUser currentUser, CancellationToken ct)

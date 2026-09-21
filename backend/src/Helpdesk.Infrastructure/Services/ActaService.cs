@@ -23,7 +23,9 @@ public record DeliveryActaRequest(
     /// <summary>Datos de un acta anterior al sistema; null para una entrega normal.</summary>
     LegacyActaInfo? Legacy = null,
     /// <summary>Ubicación que recibe, en lugar de una persona. Excluyente con ReceiverEmployeeId.</summary>
-    Guid? LocationId = null);
+    Guid? LocationId = null,
+    /// <summary>Acta anulada a la que ésta sustituye, cuando se emite para corregirla.</summary>
+    Guid? ReplacesActaId = null);
 
 /// <summary>Datos de entrada para emitir un acta de devolución. Las condiciones son por asignación.</summary>
 public record ReturnActaRequest(
@@ -38,7 +40,9 @@ public record ReturnActaRequest(
     /// <summary>Datos de un acta anterior al sistema; null para una devolución normal.</summary>
     LegacyActaInfo? Legacy = null,
     /// <summary>Ubicación que devuelve, en lugar de una persona. Excluyente con EmployeeId.</summary>
-    Guid? LocationId = null);
+    Guid? LocationId = null,
+    /// <summary>Acta anulada a la que ésta sustituye, cuando se emite para corregirla.</summary>
+    Guid? ReplacesActaId = null);
 
 public record ReturnActaLine(Guid AssignmentId, AssetCondition ConditionOnReturn, AssetStatus NewStatus = AssetStatus.Available, string? Notes = null);
 
@@ -100,6 +104,7 @@ public class ActaService(
 
         var company = await GetCompanyAsync(companyId, ct);
         var party = await ResolvePartyAsync(request.ReceiverEmployeeId, request.LocationId, ct);
+        await EnsureReplaceableAsync(request.ReplacesActaId, ct);
 
         var assets = await db.Assets
             .Include(a => a.Category)
@@ -133,6 +138,7 @@ public class ActaService(
             ReceiverEmployeeId = party.SignerId,
             LocationId = party.Location?.Id,
             LocationName = party.Location?.Name,
+            ReplacesActaId = request.ReplacesActaId,
             Observations = request.Observations,
             DeclarationText = company.DeliveryDeclaration,
             Title = company.DeliveryTitle,
@@ -223,6 +229,7 @@ public class ActaService(
 
         var company = await GetCompanyAsync(companyId, ct);
         var party = await ResolvePartyAsync(request.EmployeeId, request.LocationId, ct);
+        await EnsureReplaceableAsync(request.ReplacesActaId, ct);
 
         var assignmentIds = request.Lines.Select(l => l.AssignmentId).ToList();
         var query = db.AssetAssignments
@@ -262,6 +269,7 @@ public class ActaService(
             EmitterEmployeeId = party.SignerId,
             LocationId = party.Location?.Id,
             LocationName = party.Location?.Name,
+            ReplacesActaId = request.ReplacesActaId,
             ReceiverName = request.ReceiverName ?? company.ItDepartmentName,
             ReceiverPosition = request.ReceiverPosition ?? "Departamento de TI",
             Observations = request.Observations,
@@ -644,6 +652,34 @@ public class ActaService(
             ?? throw new InvalidOperationException("El empleado no existe en esta empresa.");
 
         return new CustodyParty(employee, null, employee.FullName, employee.Position, employee.Id);
+    }
+
+    /// <summary>
+    /// Sólo se reemplaza un acta anulada. Si la anterior sigue viva quedarían dos documentos
+    /// vigentes diciendo lo mismo, que es peor que el error que se quería corregir.
+    /// </summary>
+    private async Task EnsureReplaceableAsync(Guid? replacesActaId, CancellationToken ct)
+    {
+        if (replacesActaId is not { } id) return;
+
+        var anterior = await db.Actas.AsNoTracking()
+            .Where(a => a.Id == id)
+            .Select(a => new { a.Number, a.Status })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new InvalidOperationException("El acta que se pretende reemplazar no existe en esta empresa.");
+
+        if (anterior.Status != ActaStatus.Voided)
+            throw new InvalidOperationException(
+                $"El acta {anterior.Number} no está anulada; anúlela antes de emitir la que la reemplaza.");
+
+        var yaReemplazada = await db.Actas.AsNoTracking()
+            .Where(a => a.ReplacesActaId == id)
+            .Select(a => a.Number)
+            .FirstOrDefaultAsync(ct);
+
+        if (yaReemplazada is not null)
+            throw new InvalidOperationException(
+                $"El acta {anterior.Number} ya fue reemplazada por {yaReemplazada}.");
     }
 
     /// <summary>Un equipo bajo custodia no se puede volver a entregar: da igual si lo tiene una persona o un área.</summary>

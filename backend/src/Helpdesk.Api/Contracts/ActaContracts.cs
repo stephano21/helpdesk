@@ -8,12 +8,20 @@ public record ActaDto(
     string? Observations, string DeclarationText, string Title,
     /// <summary>Ubicación por la que se firmó, cuando el acta formaliza una custodia de área.</summary>
     Guid? LocationId, string? LocationName,
+    /// <summary>Quiénes son las partes, para poder reemitir el acta con los mismos datos.</summary>
+    Guid? EmitterEmployeeId, Guid? ReceiverEmployeeId,
+    /// <summary>Acta anulada a la que ésta sustituye.</summary>
+    Guid? ReplacesActaId, string? ReplacesActaNumber,
+    /// <summary>Acta que sustituyó a ésta, si se corrigió emitiendo otra.</summary>
+    Guid? ReplacedByActaId, string? ReplacedByActaNumber,
     DateTimeOffset? IssuedAt, DateTimeOffset? EmitterSignedAt, DateTimeOffset? ReceiverSignedAt,
     bool HasPdf, bool HasSignedScan, bool IsLegacy, string? VoidReason, IReadOnlyList<ActaItemDto> Items);
 
 public record ActaItemDto(
     int LineNumber, Guid? AssetId, string? AssetTag, string EmitterLabel, string ReceiverLabel,
-    string AssetType, string? Characteristics, string? Storage, string? SerialNumber, string Condition, int Quantity);
+    string AssetType, string? Characteristics, string? Storage, string? SerialNumber, string Condition, int Quantity,
+    /// <summary>Tenencia que abrió o cerró esta línea. La necesita la reemisión de una devolución.</summary>
+    Guid? AssignmentId);
 
 public record ActaListItem(
     Guid Id, string Number, ActaType Type, ActaStatus Status, DateOnly ActaDate,
@@ -38,7 +46,9 @@ public record CreateDeliveryActaRequest(
     /// <summary>Numeración manual para cargar un acta que ya existía en papel.</summary>
     LegacyActaRequest? Legacy = null,
     /// <summary>Ubicación que recibe, en lugar de una persona.</summary>
-    Guid? LocationId = null);
+    Guid? LocationId = null,
+    /// <summary>Acta anulada a la que ésta sustituye.</summary>
+    Guid? ReplacesActaId = null);
 
 public record CreateReturnActaRequest(
     Guid? EmployeeId,
@@ -53,7 +63,9 @@ public record CreateReturnActaRequest(
     /// <summary>Numeración manual para cargar un acta que ya existía en papel.</summary>
     LegacyActaRequest? Legacy = null,
     /// <summary>Ubicación que devuelve, en lugar de una persona.</summary>
-    Guid? LocationId = null);
+    Guid? LocationId = null,
+    /// <summary>Acta anulada a la que ésta sustituye.</summary>
+    Guid? ReplacesActaId = null);
 
 public record ReturnLineRequest(
     Guid AssignmentId,
@@ -92,3 +104,7 @@ public record LegacyActaRequest(int? Sequence = null, string? Number = null);
 public record SequenceDto(string Scope, string Label, int LastValue, string NextNumber, int HighestUsed);
 
 public record SetSequenceRequest(int LastValue);
+
+/// <summary>Cifras del listado de actas con los filtros puestos.</summary>
+public record ActaListSummary(
+    int Total, int Deliveries, int Returns, int Signed, int PendingSignature, int Voided);

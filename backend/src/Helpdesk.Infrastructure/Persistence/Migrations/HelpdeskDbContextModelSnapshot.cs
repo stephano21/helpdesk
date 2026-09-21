@@ -111,6 +111,9 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("ReceiverSignedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("ReplacesActaId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("Sequence")
                         .HasColumnType("integer");
 
@@ -145,6 +148,8 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                     b.HasIndex("LocationId");
 
                     b.HasIndex("ReceiverEmployeeId");
+
+                    b.HasIndex("ReplacesActaId");
 
                     b.HasIndex("CompanyId", "Number")
                         .IsUnique();
@@ -2282,6 +2287,11 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ReceiverEmployeeId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("Helpdesk.Domain.Entities.Acta", "ReplacesActa")
+                        .WithMany()
+                        .HasForeignKey("ReplacesActaId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Company");
 
                     b.Navigation("EmitterEmployee");
@@ -2289,6 +2299,8 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                     b.Navigation("Location");
 
                     b.Navigation("ReceiverEmployee");
+
+                    b.Navigation("ReplacesActa");
                 });
 
             modelBuilder.Entity("Helpdesk.Domain.Entities.ActaItem", b =>

@@ -7,6 +7,7 @@ import type { Employee, Location, LocationKind, Paged } from '../lib/types'
 import { locationKindLabel } from '../lib/format'
 import { Badge, Button, ErrorNote, Field, Input, Loading, Textarea } from './ui'
 import { Combobox, optionsFrom } from './Combobox'
+import { TablePager, useClientPaging } from './TablePager'
 
 interface LocationForm {
   name: string
@@ -36,6 +37,9 @@ export function LocationManager() {
     queryFn: async () =>
       (await api.get<Location[]>('/locations', { params: { includeInactive: true } })).data,
   })
+
+  // Las ubicaciones llegan enteras de la API; la paginación es de navegador.
+  const paging = useClientPaging(locations.data)
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['locations'] })
@@ -77,7 +81,7 @@ export function LocationManager() {
               </tr>
             </thead>
             <tbody>
-              {locations.data?.map((location) => (
+              {paging.visible.map((location) => (
                 <tr key={location.id} style={location.isActive ? undefined : { opacity: 0.55 }}>
                   <td>
                     <span className="font-semibold">{location.name}</span>
@@ -121,6 +125,18 @@ export function LocationManager() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {(locations.data?.length ?? 0) > 0 && (
+        <TablePager
+          total={paging.total}
+          page={paging.page}
+          pageSize={paging.pageSize}
+          onPageChange={paging.setPage}
+          onPageSizeChange={paging.setPageSize}
+          noun="ubicaciones"
+          nounSingular="ubicación"
+        />
       )}
 
       <p className="mt-4 text-[12px]" style={{ color: 'var(--text-muted)' }}>
