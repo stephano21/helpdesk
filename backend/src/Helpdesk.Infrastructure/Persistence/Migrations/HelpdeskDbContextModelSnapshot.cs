@@ -1298,6 +1298,9 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");
 
+                    b.Property<Guid?>("GroupPersonId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateOnly?>("HireDate")
                         .HasColumnType("date");
 
@@ -1329,6 +1332,8 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("GroupPersonId");
 
                     b.HasIndex("UserId");
 

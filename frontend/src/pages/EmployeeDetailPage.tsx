@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, FileText, KeyRound, Pencil, UserMinus, UserPlus } from 'lucide-react'
+import { ArrowLeft, Building2, FileText, KeyRound, Pencil, UserMinus, UserPlus } from 'lucide-react'
 import { api, errorMessage } from '../lib/api'
-import type { Assignment, CompanyRole, Employee, Paged, TicketListItem } from '../lib/types'
+import type {
+  Assignment, CompanyRole, Employee, EmployeeElsewhere, Paged, TicketListItem, TransferEmployeeResult,
+} from '../lib/types'
 import {
   assetConditionLabel, assignmentStatusLabel, employeeStatusLabel, formatDate,
   ticketPriorityLabel, ticketStatusLabel,
@@ -22,6 +24,7 @@ export default function EmployeeDetailPage() {
   const [editing, setEditing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [dandoAcceso, setDandoAcceso] = useState(false)
+  const [traspasando, setTraspasando] = useState(false)
 
   const employee = useQuery({
     queryKey: ['employee', id],
@@ -37,6 +40,12 @@ export default function EmployeeDetailPage() {
     queryKey: ['employee-tickets', id],
     queryFn: async () =>
       (await api.get<Paged<TicketListItem>>('/tickets', { params: { requesterEmployeeId: id, pageSize: 10 } })).data.items,
+  })
+
+  // Dónde más del grupo existe esta persona. Se consulta aparte porque cruza empresas.
+  const elsewhere = useQuery({
+    queryKey: ['employee-elsewhere', id],
+    queryFn: async () => (await api.get<EmployeeElsewhere[]>(`/employees/${id}/elsewhere`)).data,
   })
 
   const revokeAccess = useMutation({
@@ -102,6 +111,50 @@ export default function EmployeeDetailPage() {
                   : <span style={{ color: 'var(--text-muted)' }}>Sin acceso</span>}
               />
             </dl>
+          </Panel>
+
+          {/*
+            Una persona no se muda de empresa: se liquida en una y entra en otra. El panel muestra
+            dónde más está dentro del grupo y, desde aquí, se la lleva a otra empresa hermana sin
+            volver a teclear su ficha.
+          */}
+          <Panel title="En el grupo">
+            {elsewhere.isLoading ? (
+              <Loading />
+            ) : (elsewhere.data?.length ?? 0) === 0 ? (
+              <p className="px-4 py-3 text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                Sólo está registrada en esta empresa.
+              </p>
+            ) : (
+              <ul className="divide-y" style={{ borderColor: 'var(--line)' }}>
+                {elsewhere.data!.map((otra) => (
+                  <li key={otra.employeeId} className="px-4 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Tag>{otra.companyCode}</Tag>
+                      <span className="text-[13px] font-semibold">{otra.companyName}</span>
+                      <Badge tone={otra.status === 'Active' ? 'good' : 'neutral'}>
+                        {employeeStatusLabel[otra.status]}
+                      </Badge>
+                    </div>
+                    <p className="mt-0.5 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                      {otra.position ?? 'Sin cargo'}
+                      {otra.activeAssets > 0 && ` · ${otra.activeAssets} equipo(s) a su cargo allá`}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="border-t px-4 py-3" style={{ borderColor: 'var(--line)' }}>
+              <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                Cada empresa lleva su propia ficha, sus propias actas y su propio inventario. Para
+                ver la de otra empresa hay que cambiarse a ella desde el selector de arriba.
+              </p>
+              {isCompanyAdmin && (
+                <Button className="mt-3 w-full" onClick={() => setTraspasando(true)}>
+                  <Building2 size={13} /> Llevar a otra empresa
+                </Button>
+              )}
+            </div>
           </Panel>
 
           {isCompanyAdmin && (
@@ -253,6 +306,14 @@ export default function EmployeeDetailPage() {
 
       {editing && <EmployeeDialog employee={person} onClose={() => setEditing(false)} />}
 
+      {traspasando && (
+        <TransferDialog
+          person={person}
+          activeAssets={active.length}
+          onClose={() => setTraspasando(false)}
+        />
+      )}
+
       {dandoAcceso && (
         <PortalAccessDialog
           person={person}
@@ -331,6 +392,164 @@ function Row({ term, value }: { term: string; value: React.ReactNode }) {
     <div className="flex items-start justify-between gap-4 px-4 py-2.5">
       <dt><Eyebrow>{term}</Eyebrow></dt>
       <dd className="text-right text-[13px]">{value}</dd>
+    </div>
+  )
+}
+
+/**
+ * Lleva a la persona a otra empresa del grupo.
+ *
+ * No mueve nada: crea su ficha allá y, si se va, cierra la de aquí. Mover la ficha de empresa
+ * dejaría sin nombre la cadena de custodia de los equipos que tuvo en ésta, y además no es lo que
+ * pasa en la realidad —entre empresas hermanas uno se liquida en una y entra en la otra—.
+ */
+function TransferDialog({ person, activeAssets, onClose }: {
+  person: Employee
+  /** Equipos que tiene en esta empresa ahora mismo. */
+  activeAssets: number
+  onClose: () => void
+}) {
+  const queryClient = useQueryClient()
+  const { session, activeCompany } = useAuth()
+  const [targetCompanyId, setTargetCompanyId] = useState('')
+  const [keepInCurrent, setKeepInCurrent] = useState(false)
+  const [hireDate, setHireDate] = useState(new Date().toISOString().slice(0, 10))
+  const [terminationDate, setTerminationDate] = useState(new Date().toISOString().slice(0, 10))
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState<TransferEmployeeResult | null>(null)
+
+  // Sólo las empresas a las que entra el usuario, menos la actual.
+  const destinos = (session?.companies ?? []).filter((c) => c.id !== activeCompany?.id)
+
+  const transfer = useMutation({
+    mutationFn: async () => {
+      const { data } = await api.post<TransferEmployeeResult>(`/employees/${person.id}/transfer`, {
+        targetCompanyId,
+        keepInCurrentCompany: keepInCurrent,
+        hireDate,
+        terminationDate: keepInCurrent ? null : terminationDate,
+      })
+      return data
+    },
+    onSuccess: (data) => {
+      setDone(data)
+      queryClient.invalidateQueries({ queryKey: ['employee', person.id] })
+      queryClient.invalidateQueries({ queryKey: ['employee-elsewhere', person.id] })
+      queryClient.invalidateQueries({ queryKey: ['employees'] })
+    },
+    onError: (cause) => setError(errorMessage(cause, 'No se pudo llevar a la persona a la otra empresa.')),
+  })
+
+  // Irse con equipos en la mano dejaría al inventario sin custodio; la API también lo rechaza.
+  const bloqueado = !keepInCurrent && activeAssets > 0
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4 py-10">
+      <div className="panel w-full max-w-lg" style={{ background: 'var(--panel)' }}>
+        <header className="border-b px-5 py-4" style={{ borderColor: 'var(--line)' }}>
+          <h2 className="text-[17px] font-bold">Llevar a otra empresa</h2>
+          <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+            Se crea la ficha de <strong>{person.fullName}</strong> en la empresa que elija, copiando
+            cédula, cargo, área y contacto. Su historial en {activeCompany?.name} se queda aquí,
+            intacto.
+          </p>
+        </header>
+
+        {done ? (
+          <div className="space-y-4 px-5 py-5">
+            <p className="text-[13px]">
+              Listo. <strong>{person.fullName}</strong> ya está registrada en <strong>{done.companyName}</strong>
+              {done.closedInOrigin
+                ? `, y su ficha en ${activeCompany?.name} quedó inactiva con fecha de salida.`
+                : ', y sigue activa también aquí.'}
+            </p>
+            <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+              Para verla o entregarle equipos allá, cámbiese a {done.companyName} desde el selector
+              de empresa, arriba a la izquierda.
+            </p>
+            <div className="flex justify-end">
+              <Button variant="primary" onClick={onClose}>Entendido</Button>
+            </div>
+          </div>
+        ) : (
+          <form
+            className="space-y-4 px-5 py-5"
+            onSubmit={(e) => { e.preventDefault(); setError(null); transfer.mutate() }}
+          >
+            <Combobox
+              label="Empresa de destino"
+              required
+              value={targetCompanyId}
+              onChange={setTargetCompanyId}
+              placeholder={destinos.length === 0 ? 'No hay otra empresa disponible' : 'Seleccione una empresa'}
+              emptyMessage="No tiene acceso a otra empresa del grupo"
+              options={destinos.map((c) => ({ value: c.id, label: c.name, hint: c.code }))}
+            />
+
+            <div className="space-y-2 rounded-sm border p-3" style={{ borderColor: 'var(--line)' }}>
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="radio" className="mt-0.5" name="permanencia"
+                  checked={!keepInCurrent}
+                  onChange={() => setKeepInCurrent(false)}
+                />
+                <span>
+                  <span className="block text-[13px] font-semibold">Se va a la otra empresa</span>
+                  <span className="block text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                    Su ficha aquí queda inactiva con fecha de salida. Debe haber devuelto sus equipos.
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="radio" className="mt-0.5" name="permanencia"
+                  checked={keepInCurrent}
+                  onChange={() => setKeepInCurrent(true)}
+                />
+                <span>
+                  <span className="block text-[13px] font-semibold">Trabaja para las dos</span>
+                  <span className="block text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                    Las dos fichas quedan activas y puede recibir equipos de cada empresa.
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Ingreso en destino" required>
+                <Input type="date" value={hireDate} onChange={(e) => setHireDate(e.target.value)} required />
+              </Field>
+              {!keepInCurrent && (
+                <Field label={`Salida de ${activeCompany?.code ?? 'esta empresa'}`} required>
+                  <Input type="date" value={terminationDate} onChange={(e) => setTerminationDate(e.target.value)} required />
+                </Field>
+              )}
+            </div>
+
+            {bloqueado && (
+              <ErrorNote
+                message={`${person.fullName} todavía tiene ${activeAssets} equipo(s) en su poder aquí. ` +
+                  'Registre el acta de devolución antes de darla por terminada, o elija «Trabaja para las dos».'}
+              />
+            )}
+
+            {error && <ErrorNote message={error} />}
+
+            <div className="flex justify-end gap-2">
+              <Button type="button" onClick={onClose}>Cancelar</Button>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!targetCompanyId || bloqueado}
+                loading={transfer.isPending}
+              >
+                Llevar a la otra empresa
+              </Button>
+            </div>
+          </form>
+        )}
+      </div>
     </div>
   )
 }

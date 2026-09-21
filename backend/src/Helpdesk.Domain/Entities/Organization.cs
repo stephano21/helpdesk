@@ -85,6 +85,17 @@ public class Employee : BaseEntity, ICompanyScoped, ISoftDeletable
     public DateOnly? HireDate { get; set; }
     public DateOnly? TerminationDate { get; set; }
 
+    /// <summary>
+    /// Identidad de la persona dentro del grupo. Dos fichas de empresas distintas con el mismo
+    /// valor son el mismo ser humano.
+    ///
+    /// Existe porque una persona no se muda de empresa: se liquida en una y entra en otra, con su
+    /// propia relación laboral, sus propias actas y su propio inventario. Mover la ficha de empresa
+    /// dejaría sin nombre la cadena de custodia de los equipos que tuvo en la primera, así que lo
+    /// que se traspasa es la persona, no la fila; esto es lo que deja dicho que son la misma.
+    /// </summary>
+    public Guid? GroupPersonId { get; set; }
+
     /// <summary>Usuario del sistema asociado, si el empleado entra al portal.</summary>
     public Guid? UserId { get; set; }
     public User? User { get; set; }

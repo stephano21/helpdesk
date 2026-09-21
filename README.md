@@ -130,6 +130,31 @@ No es un detalle de estilo: si se separan, la franja dice 40, el Excel trae 38 y
 miente. En tickets eso incluye la restricción del portal —un empleado sólo ve lo suyo—, que de
 quedarse fuera de la exportación sería una fuga de datos.
 
+### La misma persona en varias empresas
+
+Entre empresas hermanas una persona puede trabajar para dos, o irse de una a la otra. Lo que **no**
+hace es mudarse de empresa dentro del sistema: `Employee` está filtrado por empresa, así que
+cambiarle el `CompanyId` dejaría sin nombre la cadena de custodia de los equipos que tuvo en la
+primera y las actas perderían el enlace a su ficha. Los PDF sobrevivirían —el acta congela el
+nombre al emitirse— pero el sistema alrededor quedaría cojo.
+
+Y tampoco es lo que pasa en la realidad: cada empresa lleva su propia relación laboral, sus propias
+actas y su propio inventario.
+
+Por eso el botón **Llevar a otra empresa**, en la ficha de la persona, es un artificio: crea una
+ficha nueva en la empresa destino copiando cédula, nombre, cargo, área y contacto, y según el caso:
+
+- **Se va a la otra empresa** — la ficha de aquí queda inactiva con fecha de salida. Se exige que
+  haya devuelto sus equipos primero; irse con ellos en la mano dejaría al inventario sin custodio.
+- **Trabaja para las dos** — las dos fichas quedan activas y puede recibir equipos de cada empresa.
+
+Las fichas quedan enlazadas por `GroupPersonId`, y el panel **En el grupo** muestra en qué otras
+empresas está, con su cargo y cuántos equipos tiene a cargo en cada una. No se puede llevar dos
+veces a la misma empresa: si ya hay una ficha con ese vínculo o con esa cédula, se avisa.
+
+El acceso al portal **no se copia**: cada empresa decide a quién deja entrar, y el alta de acceso ya
+sabe enlazar una cuenta existente por su correo.
+
 ### Multiempresa
 
 Una sola base de datos con `CompanyId` en cada tabla y un **filtro global de EF Core** que se

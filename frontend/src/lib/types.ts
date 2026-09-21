@@ -717,3 +717,21 @@ export interface TicketListSummary {
   closed: number
   breached: number
 }
+
+/** Ficha de la misma persona en otra empresa del grupo. */
+export interface EmployeeElsewhere {
+  employeeId: string
+  companyId: string
+  companyCode: string
+  companyName: string
+  fullName: string
+  position: string | null
+  status: EmployeeStatus
+  activeAssets: number
+}
+
+export interface TransferEmployeeResult {
+  employeeId: string
+  companyName: string
+  closedInOrigin: boolean
+}

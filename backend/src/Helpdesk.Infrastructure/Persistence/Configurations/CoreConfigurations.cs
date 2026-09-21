@@ -78,6 +78,8 @@ public class EmployeeConfig : IEntityTypeConfiguration<Employee>
         e.Property(x => x.Phone).HasMaxLength(40);
         e.Property(x => x.Location).HasMaxLength(160);
         e.HasIndex(x => new { x.CompanyId, x.DocumentId });
+        // Para responder «¿dónde más del grupo está esta persona?» sin recorrer las empresas.
+        e.HasIndex(x => x.GroupPersonId);
         e.HasIndex(x => new { x.CompanyId, x.Email });
         e.HasOne(x => x.Company).WithMany(c => c.Employees).HasForeignKey(x => x.CompanyId).OnDelete(DeleteBehavior.Restrict);
         e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.SetNull);

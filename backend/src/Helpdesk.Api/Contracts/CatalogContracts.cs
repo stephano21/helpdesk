@@ -64,3 +64,25 @@ public record UpdateUserRequest(string FullName, string? Phone, bool IsActive, C
 /// <summary>Cifras del listado de personas con los filtros puestos.</summary>
 public record EmployeeListSummary(
     int Total, int Active, int OnLeave, int Inactive, int WithAssets, int WithPortalAccess);
+
+/// <summary>
+/// Traspaso de una persona a otra empresa del grupo. No mueve la ficha: crea una nueva en la
+/// empresa destino y, si la persona se va, cierra la de origen. Las dos quedan enlazadas como la
+/// misma persona.
+/// </summary>
+public record TransferEmployeeRequest(
+    Guid TargetCompanyId,
+    /// <summary>true cuando sigue trabajando también aquí; false cuando se va a la otra empresa.</summary>
+    bool KeepInCurrentCompany = false,
+    /// <summary>Fecha de ingreso en la empresa destino. Por omisión, hoy.</summary>
+    DateOnly? HireDate = null,
+    /// <summary>Fecha de salida de la empresa actual. Sólo se usa cuando la persona se va.</summary>
+    DateOnly? TerminationDate = null);
+
+public record TransferEmployeeResult(
+    Guid EmployeeId, string CompanyName, bool ClosedInOrigin);
+
+/// <summary>Ficha de la misma persona en otra empresa del grupo.</summary>
+public record EmployeeElsewhere(
+    Guid EmployeeId, Guid CompanyId, string CompanyCode, string CompanyName,
+    string FullName, string? Position, EmployeeStatus Status, int ActiveAssets);

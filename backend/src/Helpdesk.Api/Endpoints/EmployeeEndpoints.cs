@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using System.Text.Json;
 using Helpdesk.Api.Auth;
 using Helpdesk.Api.Common;
 using Helpdesk.Api.Contracts;
@@ -25,6 +26,8 @@ public static class EmployeeEndpoints
         group.MapPut("/{id:guid}", UpdateAsync);
         group.MapDelete("/{id:guid}", DeleteAsync).RequireAuthorization(Policies.CompanyAdmin);
         group.MapGet("/{id:guid}/assets", GetAssetsAsync);
+        group.MapGet("/{id:guid}/elsewhere", GetElsewhereAsync);
+        group.MapPost("/{id:guid}/transfer", TransferAsync).RequireAuthorization(Policies.CompanyAdmin);
         group.MapPost("/{id:guid}/portal-access", GrantPortalAccessAsync).RequireAuthorization(Policies.CompanyAdmin);
         group.MapDelete("/{id:guid}/portal-access", RevokePortalAccessAsync).RequireAuthorization(Policies.CompanyAdmin);
     }
@@ -207,6 +210,161 @@ public static class EmployeeEndpoints
         await db.SaveChangesAsync(ct);
         return TypedResults.NoContent();
     }
+
+    /// <summary>
+    /// Traspasa la persona a otra empresa del grupo.
+    ///
+    /// No mueve la ficha de empresa, y eso es lo importante: <see cref="Employee"/> está filtrado
+    /// por empresa, así que cambiarle el CompanyId dejaría sin nombre la cadena de custodia de los
+    /// equipos que tuvo aquí. Lo que hace es lo que pasa en la realidad entre empresas hermanas:
+    /// se abre una ficha nueva allá y, si la persona se va, se cierra la de aquí. Las dos quedan
+    /// enlazadas por <see cref="Employee.GroupPersonId"/>.
+    /// </summary>
+    private static async Task<IResult> TransferAsync(
+        Guid id, TransferEmployeeRequest request, HttpContext http, HelpdeskDbContext db,
+        ITenantContext tenant, ICurrentUser currentUser, CancellationToken ct)
+    {
+        var employee = await db.Employees.Include(e => e.Assignments).FirstOrDefaultAsync(e => e.Id == id, ct);
+        if (employee is null) return TypedResults.NotFound();
+
+        if (request.TargetCompanyId == employee.CompanyId)
+            return TypedResults.Problem("La persona ya pertenece a esa empresa.", statusCode: 400);
+
+        // No se empuja gente a una empresa a la que uno no entra.
+        if (!currentUser.IsSuperAdmin && !http.User.AccessibleCompanyIds().Contains(request.TargetCompanyId))
+            return TypedResults.Problem("No tiene acceso a la empresa de destino.", statusCode: 403);
+
+        // Irse con equipos en la mano dejaría al inventario de esta empresa sin custodio real.
+        if (!request.KeepInCurrentCompany && employee.Assignments.Any(a => a.Status == AssignmentStatus.Active))
+            return TypedResults.Problem(
+                "No se puede dar por terminada su relación aquí: aún tiene equipos en su poder. " +
+                "Registre primero el acta de devolución.",
+                statusCode: 400);
+
+        tenant.SetBypass(true);
+        try
+        {
+            var target = await db.Companies.FirstOrDefaultAsync(c => c.Id == request.TargetCompanyId && c.IsActive, ct);
+            if (target is null)
+                return TypedResults.Problem("La empresa de destino no existe o está inactiva.", statusCode: 400);
+
+            // La misma persona no puede tener dos fichas en la misma empresa. Se busca por el
+            // vínculo de grupo y, a falta de él, por la cédula, que es como la reconoce la gente.
+            var yaEsta = await db.Employees
+                .Where(e => e.CompanyId == target.Id && e.DeletedAt == null)
+                .Where(e => (employee.GroupPersonId != null && e.GroupPersonId == employee.GroupPersonId)
+                            || (employee.DocumentId != null && e.DocumentId == employee.DocumentId))
+                .Select(e => e.FullName)
+                .FirstOrDefaultAsync(ct);
+
+            if (yaEsta is not null)
+                return TypedResults.Problem(
+                    $"«{yaEsta}» ya está registrada en {target.Name}; no hace falta traspasarla.",
+                    statusCode: 400);
+
+            // El vínculo de grupo se crea en el primer traspaso y de ahí en adelante se hereda.
+            employee.GroupPersonId ??= Guid.CreateVersion7();
+
+            var copia = new Employee
+            {
+                CompanyId = target.Id,
+                GroupPersonId = employee.GroupPersonId,
+                Code = employee.Code,
+                FullName = employee.FullName,
+                DocumentId = employee.DocumentId,
+                Position = employee.Position,
+                Department = employee.Department,
+                Email = employee.Email,
+                Phone = employee.Phone,
+                Location = employee.Location,
+                Status = EmployeeStatus.Active,
+                HireDate = request.HireDate ?? DateOnly.FromDateTime(DateTime.Today)
+                // El acceso al portal no se copia: cada empresa decide a quién deja entrar, y el
+                // alta de acceso ya sabe enlazar una cuenta existente por su correo.
+            };
+
+            db.Employees.Add(copia);
+
+            if (!request.KeepInCurrentCompany)
+            {
+                employee.Status = EmployeeStatus.Inactive;
+                employee.TerminationDate = request.TerminationDate ?? DateOnly.FromDateTime(DateTime.Today);
+            }
+
+            await db.SaveChangesAsync(ct);
+
+            db.AuditLogs.Add(new AuditLog
+            {
+                CompanyId = employee.CompanyId,
+                UserId = currentUser.UserId,
+                UserName = currentUser.FullName,
+                Action = "employee.transfer",
+                EntityType = nameof(Employee),
+                EntityId = employee.Id,
+                Data = JsonSerializer.Serialize(new
+                {
+                    persona = employee.FullName,
+                    destino = target.Name,
+                    fichaDestino = copia.Id,
+                    cerradaEnOrigen = !request.KeepInCurrentCompany
+                }, TransferJson),
+                IpAddress = currentUser.IpAddress
+            });
+            await db.SaveChangesAsync(ct);
+
+            return TypedResults.Ok(new TransferEmployeeResult(
+                copia.Id, target.Name, !request.KeepInCurrentCompany));
+        }
+        finally
+        {
+            tenant.SetBypass(false);
+        }
+    }
+
+    /// <summary>Otras fichas de la misma persona en el grupo, para saber dónde más está.</summary>
+    private static async Task<IResult> GetElsewhereAsync(
+        Guid id, HttpContext http, HelpdeskDbContext db, ITenantContext tenant,
+        ICurrentUser currentUser, CancellationToken ct)
+    {
+        var employee = await db.Employees.AsNoTracking()
+            .Where(e => e.Id == id)
+            .Select(e => new { e.Id, e.GroupPersonId, e.DocumentId })
+            .FirstOrDefaultAsync(ct);
+
+        if (employee is null) return TypedResults.NotFound();
+        if (employee.GroupPersonId is null && employee.DocumentId is null)
+            return TypedResults.Ok(Array.Empty<EmployeeElsewhere>());
+
+        var accesibles = currentUser.IsSuperAdmin ? null : http.User.AccessibleCompanyIds().ToList();
+
+        tenant.SetBypass(true);
+        try
+        {
+            var query = db.Employees.AsNoTracking()
+                .Where(e => e.Id != employee.Id && e.DeletedAt == null)
+                .Where(e => (employee.GroupPersonId != null && e.GroupPersonId == employee.GroupPersonId)
+                            || (employee.DocumentId != null && e.DocumentId == employee.DocumentId));
+
+            if (accesibles is not null) query = query.Where(e => accesibles.Contains(e.CompanyId));
+
+            var items = await query
+                .OrderBy(e => e.Company.Name)
+                .Select(e => new EmployeeElsewhere(
+                    e.Id, e.CompanyId, e.Company.Code, e.Company.Name,
+                    e.FullName, e.Position, e.Status,
+                    e.Assignments.Count(a => a.Status == AssignmentStatus.Active)))
+                .ToListAsync(ct);
+
+            return TypedResults.Ok(items);
+        }
+        finally
+        {
+            tenant.SetBypass(false);
+        }
+    }
+
+    /// <summary>El detalle de auditoría se guarda en camelCase, igual que el resto de la API.</summary>
+    private static readonly JsonSerializerOptions TransferJson = new(JsonSerializerDefaults.Web);
 
     /// <summary>Equipos de la persona. Por defecto sólo los vigentes; con includeHistory=true, también los devueltos.</summary>
     /// <summary>
