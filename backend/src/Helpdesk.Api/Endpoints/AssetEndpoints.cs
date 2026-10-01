@@ -491,10 +491,27 @@ public static class AssetEndpoints
         var asset = await db.Assets.FirstOrDefaultAsync(a => a.Id == id, ct);
         if (asset is null) return TypedResults.NotFound();
 
-        // El estado sólo se mueve por asignaciones/devoluciones o por el endpoint dedicado.
+        if (string.IsNullOrWhiteSpace(request.Name))
+            return TypedResults.Problem("El nombre del equipo es obligatorio.", statusCode: 400);
+
+        var category = await db.AssetCategories.FirstOrDefaultAsync(c => c.Id == request.CategoryId, ct);
+        if (category is null) return TypedResults.Problem("El tipo de equipo no existe.", statusCode: 400);
+
+        // Cambiar de tipo no cambia la etiqueta: es inmutable, y las actas emitidas la citan.
+        if (category.RequiresSerial && string.IsNullOrWhiteSpace(request.SerialNumber))
+            return TypedResults.Problem($"El tipo \"{category.Name}\" requiere número de serie.", statusCode: 400);
+
+        var serial = Clean(request.SerialNumber);
+        if (serial is not null && await db.Assets.AnyAsync(a => a.Id != id && a.SerialNumber == serial, ct))
+            return TypedResults.Problem($"Ya hay otro equipo registrado con la serie {serial}.", statusCode: 400);
+
+        // El estado viaja en el mismo formulario, pero se rige por las mismas reglas que el
+        // endpoint dedicado: lo que tiene custodio sólo se libera con devolución o retiro.
         var previousStatus = asset.Status;
+        if (request.Status != previousStatus && StatusChangeProblem(previousStatus, request.Status) is { } problem)
+            return problem;
+
         Apply(asset, request);
-        asset.Status = previousStatus;
 
         db.AssetEvents.Add(new AssetEvent
         {
@@ -504,9 +521,43 @@ public static class AssetEndpoints
             PerformedBy = currentUser.FullName
         });
 
+        if (asset.Status != previousStatus)
+            db.AssetEvents.Add(StatusEvent(asset, previousStatus, request.StatusReason, currentUser));
+
         await db.SaveChangesAsync(ct);
         return TypedResults.NoContent();
     }
+
+    /// <summary>
+    /// Reglas para mover el estado a mano. Asignado y En servicio sólo los pone y los quita la
+    /// custodia (acta, puesta en servicio, devolución, retiro): si se pudieran marcar a mano, el
+    /// estado diría que alguien tiene el equipo sin que exista la tenencia que lo respalda.
+    /// </summary>
+    private static IResult? StatusChangeProblem(AssetStatus current, AssetStatus requested)
+    {
+        if (current == AssetStatus.Assigned)
+            return TypedResults.Problem(
+                "El equipo está asignado; use un acta de devolución para liberarlo.", statusCode: 400);
+
+        if (current == AssetStatus.InService)
+            return TypedResults.Problem(
+                "El equipo está en servicio; retírelo de su ubicación para liberarlo.", statusCode: 400);
+
+        if (requested is AssetStatus.Assigned or AssetStatus.InService)
+            return TypedResults.Problem(
+                "Para asignar un equipo emita un acta de entrega, y para dejarlo en una sala use «Poner en servicio».",
+                statusCode: 400);
+
+        return null;
+    }
+
+    private static AssetEvent StatusEvent(Asset asset, AssetStatus previous, string? reason, ICurrentUser currentUser) => new()
+    {
+        AssetId = asset.Id,
+        Type = asset.Status == AssetStatus.Retired ? AssetEventType.Retired : AssetEventType.StatusChanged,
+        Description = $"Estado: {Describe(previous)} → {Describe(asset.Status)}. {reason}".Trim(),
+        PerformedBy = currentUser.FullName
+    };
 
     private static async Task<IResult> DeleteAsync(Guid id, HelpdeskDbContext db, CancellationToken ct)
     {
@@ -533,25 +584,14 @@ public static class AssetEndpoints
         var asset = await db.Assets.FirstOrDefaultAsync(a => a.Id == id, ct);
         if (asset is null) return TypedResults.NotFound();
 
-        if (asset.Status == AssetStatus.Assigned && request.Status != AssetStatus.Assigned)
-            return TypedResults.Problem(
-                "El equipo está asignado; use un acta de devolución para liberarlo.", statusCode: 400);
-
-        if (asset.Status == AssetStatus.InService && request.Status != AssetStatus.InService)
-            return TypedResults.Problem(
-                "El equipo está en servicio; retírelo de su ubicación para liberarlo.", statusCode: 400);
+        if (request.Status != asset.Status && StatusChangeProblem(asset.Status, request.Status) is { } problem)
+            return problem;
 
         var previous = asset.Status;
         asset.Status = request.Status;
         if (request.Condition is { } condition) asset.Condition = condition;
 
-        db.AssetEvents.Add(new AssetEvent
-        {
-            AssetId = asset.Id,
-            Type = request.Status == AssetStatus.Retired ? AssetEventType.Retired : AssetEventType.StatusChanged,
-            Description = $"Estado: {previous} → {request.Status}. {request.Reason}".Trim(),
-            PerformedBy = currentUser.FullName
-        });
+        db.AssetEvents.Add(StatusEvent(asset, previous, request.Reason, currentUser));
 
         await db.SaveChangesAsync(ct);
         return TypedResults.NoContent();
@@ -661,7 +701,8 @@ public static class AssetEndpoints
                 a.CurrentAssignment.AssignedAt,
                 a.CurrentAssignment.ExpectedReturnAt,
                 a.CurrentAssignment.DeliveryActa != null ? a.CurrentAssignment.DeliveryActa.Number : null,
-                a.CurrentAssignment.DeliveryActaId));
+                a.CurrentAssignment.DeliveryActaId),
+        a.MacAddress, a.ImeiOrPhoneNumber);
 }
 
 public record ChangeAssetStatusRequest(AssetStatus Status, AssetCondition? Condition = null, string? Reason = null);

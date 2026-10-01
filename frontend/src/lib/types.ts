@@ -117,6 +117,8 @@ export interface Asset {
   locationName: string | null
   notes: string | null
   currentAssignment: AssignmentSummary | null
+  macAddress: string | null
+  imeiOrPhoneNumber: string | null
 }
 
 export interface AssetHistoryEntry {

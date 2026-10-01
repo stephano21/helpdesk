@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Copy, FileText, MapPin } from 'lucide-react'
+import { ArrowLeft, Copy, FileText, MapPin, Pencil } from 'lucide-react'
 import { api, errorMessage } from '../lib/api'
 import type {
   Asset, AssetCategory, AssetCondition, AssetHistoryEntry, AssetStatus, Assignment, Location,
@@ -13,24 +13,26 @@ import { Badge, Button, ErrorNote, Eyebrow, Field, Input, Loading, PageHeader, P
 import { Combobox, optionsFrom } from '../components/Combobox'
 import { SignaturePicker } from '../components/SignaturePicker'
 import { AssetDialog } from '../components/AssetDialog'
+import { EditAssetDialog } from '../components/EditAssetDialog'
 
 export default function AssetDetailPage() {
   const { id = '' } = useParams()
   const [placing, setPlacing] = useState(false)
   const [releasing, setReleasing] = useState<Assignment | null>(null)
   const [duplicating, setDuplicating] = useState(false)
+  const [editing, setEditing] = useState(false)
 
-  // Sólo hacen falta para el diálogo de duplicar, así que se piden al abrirlo.
+  // Sólo hacen falta para los diálogos de editar y duplicar, así que se piden al abrirlos.
   const categories = useQuery({
     queryKey: ['asset-categories'],
     queryFn: async () => (await api.get<AssetCategory[]>('/asset-categories')).data,
-    enabled: duplicating,
+    enabled: duplicating || editing,
   })
 
   const locationList = useQuery({
     queryKey: ['locations'],
     queryFn: async () => (await api.get<Location[]>('/locations')).data,
-    enabled: duplicating,
+    enabled: duplicating || editing,
   })
 
   const asset = useQuery({
@@ -68,6 +70,9 @@ export default function AssetDetailPage() {
             <Badge tone={item.status === 'Assigned' || item.status === 'InService' ? 'brand' : item.status === 'Available' ? 'good' : 'warning'}>
               {assetStatusLabel[item.status]}
             </Badge>
+            <Button onClick={() => setEditing(true)} title="Editar la ficha y el estado del equipo">
+              <Pencil size={14} /> Editar
+            </Button>
             <Button
               onClick={() => setDuplicating(true)}
               title="Registrar más equipos iguales copiando estos datos"
@@ -83,6 +88,8 @@ export default function AssetDetailPage() {
           <Panel title="Ficha">
             <dl className="divide-y" style={{ borderColor: 'var(--line)' }}>
               <Row term="Serie" value={item.serialNumber ? <Tag quiet>{item.serialNumber}</Tag> : '—'} />
+              {item.macAddress && <Row term="MAC" value={<Tag quiet>{item.macAddress}</Tag>} />}
+              {item.imeiOrPhoneNumber && <Row term="IMEI / teléfono" value={item.imeiOrPhoneNumber} />}
               <Row term="Características" value={item.characteristics ?? '—'} />
               <Row term="Almacenamiento" value={item.storage ?? '—'} />
               <Row term="Condición" value={assetConditionLabel[item.condition]} />
@@ -218,6 +225,15 @@ export default function AssetDetailPage() {
           locations={locationList.data}
           duplicateOf={item}
           onClose={() => setDuplicating(false)}
+        />
+      )}
+
+      {editing && categories.data && locationList.data && (
+        <EditAssetDialog
+          asset={item}
+          categories={categories.data}
+          locations={locationList.data}
+          onClose={() => setEditing(false)}
         />
       )}
 

@@ -11,6 +11,7 @@ python3 pruebas/vinculo_persona_cuenta.py  # ficha y cuenta de la misma persona
 python3 pruebas/papelera_inventario.py   # inactivar y restaurar en el inventario digital
 python3 pruebas/etiquetas_automaticas.py # etiquetas y códigos que pone el sistema
 python3 pruebas/respaldo_base.py         # respaldo, cifrado y restauración real
+python3 pruebas/edicion_equipo.py        # editar la ficha y el estado de un equipo
 ```
 
 Variables opcionales: `WEB_URL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`.

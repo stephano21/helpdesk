@@ -7,7 +7,8 @@ public record AssetDto(
     string? Brand, string? Model, string? SerialNumber, string? Characteristics, string? Storage,
     AssetCondition Condition, AssetStatus Status, DateOnly? PurchaseDate, decimal? PurchaseCost,
     string Currency, string? SupplierName, string? InvoiceNumber, DateOnly? WarrantyUntil,
-    Guid? LocationId, string? LocationName, string? Notes, AssignmentSummary? CurrentAssignment);
+    Guid? LocationId, string? LocationName, string? Notes, AssignmentSummary? CurrentAssignment,
+    string? MacAddress, string? ImeiOrPhoneNumber);
 
 /// <summary>
 /// Tenencia vigente de un equipo. El custodio es una persona o una ubicación —nunca los dos—, así
@@ -31,7 +32,7 @@ public record UpsertAssetRequest(
     AssetStatus Status = AssetStatus.Available, DateOnly? PurchaseDate = null, decimal? PurchaseCost = null,
     string Currency = "USD", string? SupplierName = null, string? InvoiceNumber = null,
     DateOnly? WarrantyUntil = null, Guid? LocationId = null, string? Notes = null,
-    string? MacAddress = null, string? ImeiOrPhoneNumber = null);
+    string? MacAddress = null, string? ImeiOrPhoneNumber = null, string? StatusReason = null);
 
 public record AssetHistoryEntry(
     Guid Id, AssetEventType Type, string Description, DateTimeOffset OccurredAt,
