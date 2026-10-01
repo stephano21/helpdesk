@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { MapPin, Plus, Search } from 'lucide-react'
+import { MapPin, Pencil, Plus, Search } from 'lucide-react'
 import { api } from '../lib/api'
 import type { Asset, AssetCategory, AssetListSummary, AssetStatus, Location, Paged } from '../lib/types'
 import { assetConditionLabel, assetStatusLabel, formatMoney } from '../lib/format'
 import { Badge, Button, EmptyState, Input, Loading, PageHeader, Panel, Tag } from '../components/ui'
 import { Combobox, optionsFrom } from '../components/Combobox'
 import { AssetDialog } from '../components/AssetDialog'
+import { EditAssetDialog } from '../components/EditAssetDialog'
 import { TablePager } from '../components/TablePager'
 import { ExportButton, SummaryStrip } from '../components/SummaryStrip'
 
@@ -32,6 +33,7 @@ export default function AssetsPage() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(25)
   const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState<Asset | null>(null)
 
   // Los filtros viajan juntos al listado, al resumen y a la exportación: las tres cosas tienen que
   // hablar del mismo conjunto de equipos.
@@ -148,7 +150,7 @@ export default function AssetsPage() {
               <thead>
                 <tr>
                   <th>Etiqueta</th><th>Equipo</th><th>Tipo</th><th>Serie</th>
-                  <th>Estado</th><th>Condición</th><th>En poder de</th><th className="text-right">Costo</th>
+                  <th>Estado</th><th>Condición</th><th>En poder de</th><th className="text-right">Costo</th><th />
                 </tr>
               </thead>
               <tbody>
@@ -182,6 +184,11 @@ export default function AssetsPage() {
                       )}
                     </td>
                     <td className="text-right tabular-nums">{formatMoney(asset.purchaseCost)}</td>
+                    <td className="text-right">
+                      <Button onClick={() => setEditing(asset)} aria-label={`Editar ${asset.assetTag}`}>
+                        <Pencil size={13} /> Editar
+                      </Button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -198,6 +205,15 @@ export default function AssetsPage() {
           onPageChange={setPage}
           onPageSizeChange={(size) => { setPageSize(size); setPage(1) }}
           noun="equipos"
+        />
+      )}
+
+      {editing && (
+        <EditAssetDialog
+          asset={editing}
+          categories={categories.data ?? []}
+          locations={locations.data ?? []}
+          onClose={() => setEditing(null)}
         />
       )}
 
