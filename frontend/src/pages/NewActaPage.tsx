@@ -221,6 +221,48 @@ export default function NewActaPage() {
         </p>
       )}
 
+      {/* Reemitir arranca con el tipo de la anulada, y emitir otra entrega vuelve a asignar los
+          equipos. Si el error fue justamente el tipo, el cambio tiene que saltar a la vista. */}
+      {replaced.data && (() => {
+        const original: Mode = replaced.data.type === 'Return' ? 'devolucion' : 'entrega'
+        const otro: Mode = original === 'entrega' ? 'devolucion' : 'entrega'
+        const nombre = (m: Mode) => (m === 'entrega' ? 'entrega' : 'devolución')
+        const motivo = (replaced.data.voidReason ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+        const sugiereOtro = motivo.includes(otro === 'entrega' ? 'entrega' : 'devolucion')
+
+        if (mode !== original) {
+          return (
+            <p className="mb-4 rounded-sm border px-3 py-2 text-[13px]" style={{ borderColor: 'var(--line)' }}>
+              Cambió el tipo: la anulada era de {nombre(original)} y ésta será de {nombre(mode)}.
+              {mode === 'devolucion'
+                ? ' Marque los equipos que la persona devuelve de los que tiene hoy a su cargo.'
+                : ' Elija los equipos a entregar entre los disponibles.'}
+            </p>
+          )
+        }
+
+        return (
+          <div
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-sm border px-3 py-2 text-[13px]"
+            style={sugiereOtro
+              ? { borderColor: 'var(--color-signal)', background: 'color-mix(in oklab, var(--color-signal) 10%, transparent)' }
+              : { borderColor: 'var(--line)' }}
+          >
+            <span>
+              {sugiereOtro
+                ? <><strong>El motivo de anulación indica que debía ser de {nombre(otro)}.</strong>{' '}</>
+                : <>¿El error fue el tipo de acta?{' '}</>}
+              {original === 'entrega'
+                ? 'Emitir otra entrega volverá a asignar estos equipos a la persona.'
+                : 'Emitir otra devolución volverá a cerrar estas tenencias.'}
+            </span>
+            <Button type="button" variant={sugiereOtro ? 'primary' : 'secondary'} onClick={() => changeMode(otro)}>
+              Cambiar a {nombre(otro)}
+            </Button>
+          </div>
+        )
+      })()}
+
       <div className="mb-4 inline-flex rounded-sm border p-0.5" style={{ borderColor: 'var(--line)', background: 'var(--panel)' }} role="tablist">
         {(['entrega', 'devolucion'] as Mode[]).map((value) => (
           <button
