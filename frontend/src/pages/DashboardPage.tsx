@@ -33,7 +33,11 @@ export default function DashboardPage() {
 
       {/* Cifras sueltas: no son un gráfico, son mosaicos de dato. */}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatTile label="Equipos en inventario" value={data.assets.total} note={`${data.assets.assigned} asignados · ${data.assets.available} disponibles`} />
+        <StatTile
+          label="Equipos en inventario"
+          value={data.assets.total}
+          note={`${data.assets.assigned} asignados · ${data.assets.inService} en servicio · ${data.assets.available} disponibles`}
+        />
         <StatTile label="Valor de compra" value={formatMoney(data.assets.totalValue)} note={`${data.assets.inRepair} en reparación · ${data.assets.retired} de baja`} />
         <StatTile label="Tickets sin cerrar" value={data.tickets.open + data.tickets.new + data.tickets.pending} note={`${data.tickets.new} nuevos · ${data.tickets.pending} en espera`} />
         <StatTile
@@ -62,7 +66,7 @@ export default function DashboardPage() {
                 {data.overdueAssignments.map((row) => (
                   <tr key={row.assignmentId}>
                     <td><Tag>{row.assetTag}</Tag><span className="ml-2">{row.assetName}</span></td>
-                    <td>{row.employeeName}</td>
+                    <td>{row.custodianName}</td>
                     <td>{formatDate(row.expectedReturnAt)}</td>
                     <td><Badge tone="warning" withIcon>{row.daysOverdue} días</Badge></td>
                   </tr>

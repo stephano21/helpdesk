@@ -17,11 +17,35 @@ sistema reproduce ese formato, con su numeración `ACT-IC-000-001` / `DEV-IC-000
 | **Personas** | Ficha editable con cédula, cargo, área, contacto, fechas de ingreso y salida, y su acceso al portal. |
 | **Catálogos** | Tipos de equipo administrables (código, nombre, si exigen serie, si piden características), compartidos por todo el grupo. |
 | **Inventario digital** | Árbol de cuentas, servicios, sitios, apps y credenciales cifradas, con buscador que responde «¿dónde vive esto?». |
-| **Custodia** | Cadena completa de tenencias por equipo: quién lo tuvo, desde cuándo, en qué estado lo recibió y lo devolvió. |
+| **Custodia** | Cadena completa de tenencias por equipo: quién lo tuvo, desde cuándo, en qué estado lo recibió y lo devolvió. El custodio puede ser una persona o una ubicación de la oficina. |
+| **Ubicaciones** | Salas, recepciones y bodegas con su responsable. Ahí quedan *en servicio* los equipos que no recibe nadie a título personal. |
 | **Actas** | Emisión de entrega y devolución, correlativo por empresa, PDF con el formato vigente, firma en pantalla y carga del escaneo firmado. |
 | **Mesa de ayuda** | Tickets con categoría, prioridad, SLA con horario laboral, responsable, comentarios públicos e internos y adjuntos. |
 | **Integraciones** | Correo IMAP → ticket, API pública con clave, webhooks firmados, bots de Telegram y WhatsApp. |
 | **Portal** | Los empleados abren solicitudes y siguen su avance sin ver el panel interno. |
+| **Listados** | Resumen por filtros sobre cada tabla, paginación con tamaño de página, y exportación a Excel de lo que se está viendo. |
+
+### Duplicar un equipo
+
+Una compra rara vez trae un aparato: trae diez televisores iguales, de la misma factura y con la
+misma garantía. Registrarlos uno a uno es teclear trece veces los mismos datos de compra.
+
+En la ficha de cualquier equipo hay un botón **Duplicar**. Copia marca, modelo, características,
+almacenamiento, condición, ubicación y —lo que más se teclea— los datos de la compra: proveedor,
+factura, costo y garantía. No copia lo que identifica a un aparato concreto: la etiqueta la asigna
+el sistema, y la serie, la MAC y el IMEI son de cada unidad. Tampoco copia el estado: un equipo
+recién registrado está disponible, por mucho que se haya duplicado de uno que estaba asignado.
+
+Dentro del diálogo se pegan las series, **una por línea**, y se crea un equipo por cada una: pegar
+diez crea diez, cada uno con su etiqueta correlativa. Para lo que no lleva serie —un teclado, un
+mouse— basta indicar la cantidad. Si sólo se quiere uno, se escribe una serie y ya.
+
+El lote es **todo o nada**. Si una serie viene repetida dentro del propio lote, o ya existe en la
+empresa, no se crea ninguno y el mensaje dice cuáles son las que chocan. Un lote a medias obliga a
+averiguar cuáles entraron antes de reintentar, que es justo el trabajo que esto viene a ahorrar.
+Las series repetidas dentro del formulario se avisan mientras se escriben, sin llegar al servidor.
+
+El tope es de 100 equipos por alta. `POST /api/assets/bulk` hace lo mismo desde la API.
 
 ### Tipos de equipo
 
@@ -33,6 +57,103 @@ El catálogo es **común a todo el grupo**: un tipo nuevo queda disponible en to
 así los reportes por tipo cuadran entre ellas. Los tipos no se borran, se desactivan: dejan de
 ofrecerse al registrar equipos nuevos, pero los equipos que ya los usan y las actas emitidas quedan
 intactos. La pantalla muestra cuántos equipos usa cada tipo antes de que lo desactive.
+
+### Custodia de área
+
+Un televisor de sala de reuniones o una impresora de piso no los recibe nadie en mano. Asignarlos a
+una persona diría que se los llevó y obligaría a emitir devolución y nueva entrega cada vez que esa
+persona cambia de puesto, por un equipo que nunca se movió de la pared; dejarlos como *Disponible*
+diría que están libres para entregar y nadie respondería por ellos.
+
+Para eso existe la **ubicación** como segunda clase de custodio. Se administran en
+*Configuración → Ubicaciones*: nombre, tipo de sitio y un **responsable** —jefe de área o encargado
+de oficina—. Un equipo puesto ahí queda en estado **En servicio** y su tenencia apunta a la
+ubicación, no a una persona.
+
+La tenencia es la misma tabla que abre un acta, así que la cadena de custodia del equipo sigue
+siendo una sola: se lee igual tenga eslabones de persona o de sitio.
+
+**El acta es opcional y ésa es la decisión de fondo.** Para un equipo fijo basta la bitácora: el
+movimiento queda registrado con fecha, responsable y quién lo hizo. Cuando se quiere la firma
+—equipo caro, auditoría, política interna— se marca *Emitir acta* y se genera una entrega normal,
+con el correlativo de siempre, que firma el responsable del área; el PDF imprime una línea
+**UBICACIÓN** para que quede claro que firma por el sitio y no a título personal.
+
+Una ubicación sin responsable sirve igual para poner equipos en servicio, pero no admite acta: un
+acta es alguien firmando, y ahí no hay quién. El sistema lo dice con ese motivo en vez de fallar.
+
+Desde la ficha del equipo: *Poner en servicio* y *Retirar de servicio*. Un equipo en servicio no se
+puede entregar a una persona ni eliminar sin retirarlo antes, igual que uno asignado. Una ubicación
+con equipos dentro tampoco se borra.
+
+**Gerencia no es un caso aparte.** Un gerente que recibe su laptop es un custodio normal y firma su
+acta como cualquiera; lo que cambia con el cargo son los permisos de lectura, no la custodia.
+
+**Ubicación física y custodia son cosas distintas.** Todo equipo puede tener una ubicación en su
+ficha —dónde está—, y eso no implica que el área responda por él: una laptop guardada en la bodega
+de TI está ahí, sin que la bodega la custodie. Poner un equipo en servicio sí fija ambas.
+
+### Listados, resumen y Excel
+
+Las cuatro pantallas de trabajo —equipos, personas, actas y tickets— comparten la misma mecánica.
+
+**El resumen.** Sobre la tabla hay una franja de cifras que se recalcula con los filtros: en equipos
+son el total, los asignados, los que están en servicio, los disponibles, los que están en
+reparación y el valor de compra. Responde «de lo que estoy viendo, ¿cuánto hay de cada cosa?» sin
+obligar a recorrer las páginas. Viaja en su propia consulta (`GET /api/assets/summary` y sus
+equivalentes) y su caché no incluye la página, así que pasar de página no vuelve a calcularla.
+
+**La paginación.** El pie dice siempre cuántas filas hay, cuáles se están viendo y en qué página va,
+aunque quepa todo en una sola —antes el conteo se ocultaba cuando había una única página, que es
+justo cuando uno acaba de filtrar y quiere saber cuántos quedaron—. El tamaño de página se elige
+entre 25, 50, 100 y 200. Los catálogos (tipos de equipo, ubicaciones) llegan enteros de la API y se
+paginan en el navegador; los listados grandes y los usuarios paginan en el servidor.
+
+**El Excel.** El botón *Exportar* baja **lo que se está viendo, con los filtros aplicados y sin el
+límite de página**: si el listado filtrado tiene 340 filas, el archivo trae las 340, no las 25 de la
+pantalla. Cada archivo lleva en su cabecera el título, la empresa, la fecha de generación y los
+filtros que se usaron, para que no haya que adivinar de qué era tres meses después. Las fechas y los
+importes van con formato de celda, no como texto, de modo que Excel los ordena y filtra bien.
+
+El tope es de 20 000 filas por archivo: al alcanzarlo el Excel sale igual, recortado, y lo avisa
+dentro del propio archivo en vez de entregar un listado incompleto en silencio.
+
+| Listado | Resumen | Excel |
+|---|---|---|
+| Equipos | `GET /api/assets/summary` | `GET /api/assets/export` |
+| Personas | `GET /api/employees/summary` | `GET /api/employees/export` |
+| Actas | `GET /api/actas/summary` | `GET /api/actas/export` |
+| Tickets | `GET /api/tickets/summary` | `GET /api/tickets/export` |
+
+Los tres —listado, resumen y exportación— comparten la construcción de la consulta en el backend.
+No es un detalle de estilo: si se separan, la franja dice 40, el Excel trae 38 y nadie sabe cuál
+miente. En tickets eso incluye la restricción del portal —un empleado sólo ve lo suyo—, que de
+quedarse fuera de la exportación sería una fuga de datos.
+
+### La misma persona en varias empresas
+
+Entre empresas hermanas una persona puede trabajar para dos, o irse de una a la otra. Lo que **no**
+hace es mudarse de empresa dentro del sistema: `Employee` está filtrado por empresa, así que
+cambiarle el `CompanyId` dejaría sin nombre la cadena de custodia de los equipos que tuvo en la
+primera y las actas perderían el enlace a su ficha. Los PDF sobrevivirían —el acta congela el
+nombre al emitirse— pero el sistema alrededor quedaría cojo.
+
+Y tampoco es lo que pasa en la realidad: cada empresa lleva su propia relación laboral, sus propias
+actas y su propio inventario.
+
+Por eso el botón **Llevar a otra empresa**, en la ficha de la persona, es un artificio: crea una
+ficha nueva en la empresa destino copiando cédula, nombre, cargo, área y contacto, y según el caso:
+
+- **Se va a la otra empresa** — la ficha de aquí queda inactiva con fecha de salida. Se exige que
+  haya devuelto sus equipos primero; irse con ellos en la mano dejaría al inventario sin custodio.
+- **Trabaja para las dos** — las dos fichas quedan activas y puede recibir equipos de cada empresa.
+
+Las fichas quedan enlazadas por `GroupPersonId`, y el panel **En el grupo** muestra en qué otras
+empresas está, con su cargo y cuántos equipos tiene a cargo en cada una. No se puede llevar dos
+veces a la misma empresa: si ya hay una ficha con ese vínculo o con esa cédula, se avisa.
+
+El acceso al portal **no se copia**: cada empresa decide a quién deja entrar, y el alta de acceso ya
+sabe enlazar una cuenta existente por su correo.
 
 ### Multiempresa
 
@@ -145,7 +266,29 @@ un texto distinto del que vio; hay que volver a firmar. Un acta con el escaneo d
 no se toca: para cambiarla hay que anularla y emitir una nueva.
 
 **Anulación.** Anular revierte el efecto sobre el inventario: una entrega libera los equipos,
-una devolución vuelve a asignarlos. Sólo lo puede hacer un administrador y exige un motivo.
+una devolución vuelve a asignarlos —a la persona o a la ubicación que los tenía—. Sólo lo puede
+hacer un administrador y exige un motivo.
+
+**Corregir los equipos de un acta: anular y reemitir.** A un acta emitida no se le agregan ni se le
+quitan equipos. Es un documento numerado, no un registro: si se le cambia el contenido conservando
+el número, el PDF que alguien ya descargó deja de coincidir con el sistema y se pierde justamente lo
+que las actas existen para dar. La corrección se hace anulando y emitiendo otra, y la serie queda
+contando sola lo que pasó:
+
+```
+ACT-IC-000-047   Anulada   «se coló un equipo que no era»
+                           → Reemplazada por ACT-IC-000-048
+ACT-IC-000-048   Firmada   ← Reemplaza a ACT-IC-000-047
+```
+
+Para que eso no signifique rehacer el acta a mano, el detalle tiene **Anular y reemitir**: pide el
+motivo, anula, y abre la nueva **precargada** con la misma persona o ubicación, los mismos equipos y
+las mismas observaciones. Se corrige lo que estaba mal y se emite. Las dos quedan enlazadas en ambos
+sentidos, y el vínculo se navega desde cualquiera de las dos.
+
+Sólo se reemplaza un acta **anulada** —si la anterior sigue vigente habría dos documentos vivos
+diciendo lo mismo— y sólo **una vez**: un segundo intento sobre la misma acta se rechaza diciendo
+cuál la reemplazó ya.
 
 ### Cargar el histórico en papel
 

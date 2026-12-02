@@ -74,6 +74,13 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("IssuedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("LocationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("LocationName")
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
                     b.Property<string>("Number")
                         .IsRequired()
                         .HasMaxLength(40)
@@ -103,6 +110,9 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTimeOffset?>("ReceiverSignedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReplacesActaId")
+                        .HasColumnType("uuid");
 
                     b.Property<int>("Sequence")
                         .HasColumnType("integer");
@@ -135,7 +145,11 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("EmitterEmployeeId");
 
+                    b.HasIndex("LocationId");
+
                     b.HasIndex("ReceiverEmployeeId");
+
+                    b.HasIndex("ReplacesActaId");
 
                     b.HasIndex("CompanyId", "Number")
                         .IsUnique();
@@ -338,9 +352,8 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
-                    b.Property<string>("Location")
-                        .HasMaxLength(160)
-                        .HasColumnType("character varying(160)");
+                    b.Property<Guid?>("LocationId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("MacAddress")
                         .HasMaxLength(40)
@@ -395,6 +408,8 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CurrentAssignmentId");
 
+                    b.HasIndex("LocationId");
+
                     b.HasIndex("CompanyId", "AssetTag")
                         .IsUnique();
 
@@ -437,15 +452,21 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("DeliveryActaId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("EmployeeId")
+                    b.Property<Guid?>("EmployeeId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTimeOffset?>("ExpectedReturnAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("LocationId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Notes")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
+
+                    b.Property<Guid?>("ResponsibleEmployeeId")
+                        .HasColumnType("uuid");
 
                     b.Property<Guid?>("ReturnActaId")
                         .HasColumnType("uuid");
@@ -470,13 +491,20 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("DeliveryActaId");
 
+                    b.HasIndex("ResponsibleEmployeeId");
+
                     b.HasIndex("ReturnActaId");
 
                     b.HasIndex("AssetId", "Status");
 
                     b.HasIndex("EmployeeId", "Status");
 
-                    b.ToTable("asset_assignments", (string)null);
+                    b.HasIndex("LocationId", "Status");
+
+                    b.ToTable("asset_assignments", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_asset_assignments_un_custodio", "(\"EmployeeId\" IS NOT NULL) <> (\"LocationId\" IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Helpdesk.Domain.Entities.AssetCategory", b =>
@@ -1270,6 +1298,9 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");
 
+                    b.Property<Guid?>("GroupPersonId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateOnly?>("HireDate")
                         .HasColumnType("date");
 
@@ -1301,6 +1332,8 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("GroupPersonId");
 
                     b.HasIndex("UserId");
 
@@ -1395,6 +1428,59 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                     b.HasIndex("CompanyId");
 
                     b.ToTable("inbound_email_accounts", (string)null);
+                });
+
+            modelBuilder.Entity("Helpdesk.Domain.Entities.Location", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CompanyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<Guid?>("ResponsibleEmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ResponsibleEmployeeId");
+
+                    b.HasIndex("CompanyId", "Name")
+                        .IsUnique()
+                        .HasFilter("\"DeletedAt\" IS NULL");
+
+                    b.ToTable("locations", (string)null);
                 });
 
             modelBuilder.Entity("Helpdesk.Domain.Entities.NumberSequence", b =>
@@ -2196,16 +2282,30 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                         .HasForeignKey("EmitterEmployeeId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("Helpdesk.Domain.Entities.Location", "Location")
+                        .WithMany()
+                        .HasForeignKey("LocationId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("Helpdesk.Domain.Entities.Employee", "ReceiverEmployee")
                         .WithMany()
                         .HasForeignKey("ReceiverEmployeeId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("Helpdesk.Domain.Entities.Acta", "ReplacesActa")
+                        .WithMany()
+                        .HasForeignKey("ReplacesActaId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Company");
 
                     b.Navigation("EmitterEmployee");
 
+                    b.Navigation("Location");
+
                     b.Navigation("ReceiverEmployee");
+
+                    b.Navigation("ReplacesActa");
                 });
 
             modelBuilder.Entity("Helpdesk.Domain.Entities.ActaItem", b =>
@@ -2256,11 +2356,18 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                         .HasForeignKey("CurrentAssignmentId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("Helpdesk.Domain.Entities.Location", "Location")
+                        .WithMany()
+                        .HasForeignKey("LocationId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Category");
 
                     b.Navigation("Company");
 
                     b.Navigation("CurrentAssignment");
+
+                    b.Navigation("Location");
                 });
 
             modelBuilder.Entity("Helpdesk.Domain.Entities.AssetAssignment", b =>
@@ -2279,8 +2386,17 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                     b.HasOne("Helpdesk.Domain.Entities.Employee", "Employee")
                         .WithMany("Assignments")
                         .HasForeignKey("EmployeeId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Helpdesk.Domain.Entities.Location", "Location")
+                        .WithMany("Assignments")
+                        .HasForeignKey("LocationId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Helpdesk.Domain.Entities.Employee", "ResponsibleEmployee")
+                        .WithMany()
+                        .HasForeignKey("ResponsibleEmployeeId")
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.HasOne("Helpdesk.Domain.Entities.Acta", "ReturnActa")
                         .WithMany()
@@ -2292,6 +2408,10 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                     b.Navigation("DeliveryActa");
 
                     b.Navigation("Employee");
+
+                    b.Navigation("Location");
+
+                    b.Navigation("ResponsibleEmployee");
 
                     b.Navigation("ReturnActa");
                 });
@@ -2407,6 +2527,24 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Company");
+                });
+
+            modelBuilder.Entity("Helpdesk.Domain.Entities.Location", b =>
+                {
+                    b.HasOne("Helpdesk.Domain.Entities.Company", "Company")
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Helpdesk.Domain.Entities.Employee", "ResponsibleEmployee")
+                        .WithMany()
+                        .HasForeignKey("ResponsibleEmployeeId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Company");
+
+                    b.Navigation("ResponsibleEmployee");
                 });
 
             modelBuilder.Entity("Helpdesk.Domain.Entities.RefreshToken", b =>
@@ -2582,6 +2720,11 @@ namespace Helpdesk.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("Helpdesk.Domain.Entities.Employee", b =>
+                {
+                    b.Navigation("Assignments");
+                });
+
+            modelBuilder.Entity("Helpdesk.Domain.Entities.Location", b =>
                 {
                     b.Navigation("Assignments");
                 });

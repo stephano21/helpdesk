@@ -34,10 +34,27 @@ public class Acta : BaseEntity, ICompanyScoped
     public Guid? ReceiverEmployeeId { get; set; }
     public Employee? ReceiverEmployee { get; set; }
 
+    /// <summary>
+    /// Ubicación por la que se firma, cuando el acta formaliza una custodia de área. El nombre se
+    /// congela aparte porque la ubicación puede renombrarse y el papel firmado no cambia.
+    /// </summary>
+    public Guid? LocationId { get; set; }
+    public Location? Location { get; set; }
+    public string? LocationName { get; set; }
+
     public string? Observations { get; set; }
     /// <summary>Texto de la declaración congelado al emitir (la plantilla de la empresa puede cambiar luego).</summary>
     public string DeclarationText { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Acta anulada a la que ésta sustituye. Corregir un acta emitida no es editarla —es un
+    /// documento numerado, no un registro—: se anula y se emite otra, y este vínculo deja dicho
+    /// cuál reemplaza a cuál. Sólo se guarda este sentido; el contrario es una consulta, para que
+    /// no puedan contradecirse.
+    /// </summary>
+    public Guid? ReplacesActaId { get; set; }
+    public Acta? ReplacesActa { get; set; }
 
     public ActaStatus Status { get; set; } = ActaStatus.Draft;
     public DateTimeOffset? IssuedAt { get; set; }

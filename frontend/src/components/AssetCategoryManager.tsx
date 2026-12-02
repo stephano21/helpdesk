@@ -4,6 +4,7 @@ import { Pencil, Plus, RotateCcw, Ban } from 'lucide-react'
 import { api, errorMessage } from '../lib/api'
 import type { AssetCategory } from '../lib/types'
 import { Badge, Button, ErrorNote, Field, Input, Loading } from './ui'
+import { TablePager, useClientPaging } from './TablePager'
 
 interface CategoryForm {
   name: string
@@ -31,6 +32,9 @@ export function AssetCategoryManager() {
     queryFn: async () =>
       (await api.get<AssetCategory[]>('/asset-categories', { params: { includeInactive: true } })).data,
   })
+
+  // El catálogo llega entero de la API —son decenas de filas—, así que se pagina aquí.
+  const paging = useClientPaging(categories.data)
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['asset-categories'] })
 
@@ -71,7 +75,7 @@ export function AssetCategoryManager() {
               </tr>
             </thead>
             <tbody>
-              {categories.data?.map((category) => (
+              {paging.visible.map((category) => (
                 <tr key={category.id} style={category.isActive ? undefined : { opacity: 0.55 }}>
                   <td><span className="tag">{category.code}</span></td>
                   <td className="font-semibold">{category.name}</td>
@@ -99,6 +103,16 @@ export function AssetCategoryManager() {
           </table>
         </div>
       )}
+
+      <TablePager
+        total={paging.total}
+        page={paging.page}
+        pageSize={paging.pageSize}
+        onPageChange={paging.setPage}
+        onPageSizeChange={paging.setPageSize}
+        noun="tipos de equipo"
+        nounSingular="tipo de equipo"
+      />
 
       <p className="mt-4 text-[12px]" style={{ color: 'var(--text-muted)' }}>
         Desactivar un tipo no toca los equipos que ya lo usan ni las actas emitidas: sólo deja de

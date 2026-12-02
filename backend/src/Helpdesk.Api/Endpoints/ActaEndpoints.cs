@@ -21,6 +21,8 @@ public static class ActaEndpoints
         var group = app.MapGroup("/api/actas").WithTags("Actas").RequireAuthorization(Policies.Technician);
 
         group.MapGet("/", ListAsync);
+        group.MapGet("/summary", GetSummaryAsync);
+        group.MapGet("/export", ExportAsync);
         group.MapGet("/{id:guid}", GetAsync);
         group.MapGet("/{id:guid}/pdf", DownloadPdfAsync);
         group.MapGet("/{id:guid}/scan", DownloadScanAsync);
@@ -37,9 +39,29 @@ public static class ActaEndpoints
 
     private static async Task<IResult> ListAsync(
         HelpdeskDbContext db, ActaType? type, ActaStatus? status, string? search,
-        Guid? employeeId, bool? legacy, int? page, int? pageSize, CancellationToken ct)
+        Guid? employeeId, Guid? locationId, bool? legacy, int? page, int? pageSize, CancellationToken ct)
     {
         var (currentPage, size) = Paging.Normalize(page, pageSize);
+        var query = Filter(db, type, status, search, employeeId, locationId, legacy);
+
+        var total = await query.CountAsync(ct);
+        var items = await query
+            .OrderByDescending(a => a.ActaDate).ThenByDescending(a => a.Sequence)
+            .Skip((currentPage - 1) * size)
+            .Take(size)
+            .Select(a => new ActaListItem(
+                a.Id, a.Number, a.Type, a.Status, a.ActaDate, a.EmitterName, a.ReceiverName,
+                a.Items.Count, a.SignedScanPath != null, a.IsLegacy, a.LocationName))
+            .ToListAsync(ct);
+
+        return TypedResults.Ok(new PagedResult<ActaListItem>(items, total, currentPage, size));
+    }
+
+    /// <summary>Filtros del listado, compartidos por el listado, el resumen y la exportación.</summary>
+    private static IQueryable<Acta> Filter(
+        HelpdeskDbContext db, ActaType? type, ActaStatus? status, string? search,
+        Guid? employeeId, Guid? locationId, bool? legacy)
+    {
         var query = db.Actas.AsNoTracking();
 
         if (legacy is { } onlyLegacy) query = query.Where(a => a.IsLegacy == onlyLegacy);
@@ -47,6 +69,8 @@ public static class ActaEndpoints
         if (status is { } actaStatus) query = query.Where(a => a.Status == actaStatus);
         if (employeeId is { } employee)
             query = query.Where(a => a.EmitterEmployeeId == employee || a.ReceiverEmployeeId == employee);
+
+        if (locationId is { } place) query = query.Where(a => a.LocationId == place);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -57,36 +81,133 @@ public static class ActaEndpoints
                 EF.Functions.ILike(a.ReceiverName, term));
         }
 
-        var total = await query.CountAsync(ct);
-        var items = await query
+        return query;
+    }
+
+    private static async Task<IResult> GetSummaryAsync(
+        HelpdeskDbContext db, ActaType? type, ActaStatus? status, string? search,
+        Guid? employeeId, Guid? locationId, bool? legacy, CancellationToken ct)
+    {
+        var query = Filter(db, type, status, search, employeeId, locationId, legacy);
+
+        var summary = await query
+            .GroupBy(a => 1)
+            .Select(g => new ActaListSummary(
+                g.Count(),
+                g.Count(a => a.Type == ActaType.Delivery),
+                g.Count(a => a.Type == ActaType.Return),
+                g.Count(a => a.Status == ActaStatus.Signed),
+                // Emitida o borrador: lo que todavía espera firma de alguien.
+                g.Count(a => a.Status == ActaStatus.Issued || a.Status == ActaStatus.Draft),
+                g.Count(a => a.Status == ActaStatus.Voided)))
+            .FirstOrDefaultAsync(ct);
+
+        return TypedResults.Ok(summary ?? new ActaListSummary(0, 0, 0, 0, 0, 0));
+    }
+
+    private static async Task<IResult> ExportAsync(
+        HelpdeskDbContext db, IExcelExporter excel, ITenantContext tenant,
+        ActaType? type, ActaStatus? status, string? search, Guid? employeeId, Guid? locationId,
+        bool? legacy, CancellationToken ct)
+    {
+        var company = await db.Companies.AsNoTracking().FirstOrDefaultAsync(c => c.Id == tenant.CompanyId, ct);
+        if (company is null) return TypedResults.Problem("Empresa no encontrada.", statusCode: 400);
+
+        var rows = await Filter(db, type, status, search, employeeId, locationId, legacy)
             .OrderByDescending(a => a.ActaDate).ThenByDescending(a => a.Sequence)
-            .Skip((currentPage - 1) * size)
-            .Take(size)
-            .Select(a => new ActaListItem(
-                a.Id, a.Number, a.Type, a.Status, a.ActaDate, a.EmitterName, a.ReceiverName,
-                a.Items.Count, a.SignedScanPath != null, a.IsLegacy))
+            .Take(Paging.MaxExportRows + 1)
+            .Select(a => new
+            {
+                a.Number, a.Type, a.Status, a.ActaDate, a.EmitterName, a.EmitterPosition,
+                a.ReceiverName, a.ReceiverPosition, a.LocationName,
+                Equipos = a.Items.Count, a.IsLegacy,
+                Escaneo = a.SignedScanPath != null, a.EmitterSignedAt, a.ReceiverSignedAt, a.Observations
+            })
             .ToListAsync(ct);
 
-        return TypedResults.Ok(new PagedResult<ActaListItem>(items, total, currentPage, size));
+        var truncated = rows.Count > Paging.MaxExportRows;
+        if (truncated) rows.RemoveAt(rows.Count - 1);
+
+        var filters = new List<ExcelFilter>();
+        if (!string.IsNullOrWhiteSpace(search)) filters.Add(new ExcelFilter("Búsqueda", search.Trim()));
+        if (type is { } t) filters.Add(new ExcelFilter("Tipo", t == ActaType.Delivery ? "Entrega" : "Devolución"));
+        if (status is { } st) filters.Add(new ExcelFilter("Estado", Describe(st)));
+        if (legacy is { } lg) filters.Add(new ExcelFilter("Históricas", lg ? "Sólo históricas" : "Sin históricas"));
+        if (employeeId is { } e)
+            filters.Add(new ExcelFilter("Persona", await AssetEndpoints.NameOfAsync(
+                db.Employees.Where(x => x.Id == e).Select(x => x.FullName), ct)));
+        if (locationId is { } l)
+            filters.Add(new ExcelFilter("Ubicación", await AssetEndpoints.NameOfAsync(
+                db.Locations.Where(x => x.Id == l).Select(x => x.Name), ct)));
+
+        var bytes = excel.Build(new ExcelReport(
+            SheetName: "Actas",
+            Title: "Actas de entrega y devolución",
+            Company: company.Name,
+            Columns:
+            [
+                new ExcelColumn("Número"), new ExcelColumn("Tipo"), new ExcelColumn("Estado"),
+                new ExcelColumn("Fecha", ExcelFormat.Date),
+                new ExcelColumn("Emisor"), new ExcelColumn("Cargo del emisor"),
+                new ExcelColumn("Receptor"), new ExcelColumn("Cargo del receptor"),
+                new ExcelColumn("Ubicación"), new ExcelColumn("Equipos", ExcelFormat.Number),
+                new ExcelColumn("Histórica"), new ExcelColumn("Escaneo firmado"),
+                new ExcelColumn("Firmó emisor", ExcelFormat.DateTime),
+                new ExcelColumn("Firmó receptor", ExcelFormat.DateTime),
+                new ExcelColumn("Observaciones")
+            ],
+            Rows: [.. rows.Select(r => new object?[]
+            {
+                r.Number, r.Type == ActaType.Delivery ? "Entrega" : "Devolución", Describe(r.Status),
+                r.ActaDate, r.EmitterName, r.EmitterPosition, r.ReceiverName, r.ReceiverPosition,
+                r.LocationName, r.Equipos, r.IsLegacy ? "Sí" : "No", r.Escaneo ? "Sí" : "No",
+                r.EmitterSignedAt, r.ReceiverSignedAt, r.Observations
+            })],
+            Filters: filters,
+            Truncated: truncated));
+
+        return TypedResults.File(bytes, ExcelFileName.ContentType, ExcelFileName.For("actas", company));
     }
+
+    private static string Describe(ActaStatus status) => status switch
+    {
+        ActaStatus.Draft => "Borrador",
+        ActaStatus.Issued => "Emitida",
+        ActaStatus.Signed => "Firmada",
+        ActaStatus.Voided => "Anulada",
+        _ => status.ToString()
+    };
 
     private static async Task<IResult> GetAsync(Guid id, HelpdeskDbContext db, CancellationToken ct)
     {
         var acta = await db.Actas.AsNoTracking()
             .Include(a => a.Items)
+            .Include(a => a.ReplacesActa)
             .FirstOrDefaultAsync(a => a.Id == id, ct);
 
         if (acta is null) return TypedResults.NotFound();
 
+        // El sentido contrario del vínculo no se guarda, se consulta: así los dos lados no pueden
+        // contradecirse.
+        var reemplazada = await db.Actas.AsNoTracking()
+            .Where(a => a.ReplacesActaId == id)
+            .Select(a => new { a.Id, a.Number })
+            .FirstOrDefaultAsync(ct);
+
         return TypedResults.Ok(new ActaDto(
             acta.Id, acta.Number, acta.Type, acta.Status, acta.City, acta.ActaDate,
             acta.EmitterName, acta.EmitterPosition, acta.ReceiverName, acta.ReceiverPosition,
-            acta.Observations, acta.DeclarationText, acta.Title, acta.IssuedAt,
-            acta.EmitterSignedAt, acta.ReceiverSignedAt,
+            acta.Observations, acta.DeclarationText, acta.Title,
+            acta.LocationId, acta.LocationName,
+            acta.EmitterEmployeeId, acta.ReceiverEmployeeId,
+            acta.ReplacesActaId, acta.ReplacesActa?.Number,
+            reemplazada?.Id, reemplazada?.Number,
+            acta.IssuedAt, acta.EmitterSignedAt, acta.ReceiverSignedAt,
             acta.PdfPath is not null, acta.SignedScanPath is not null, acta.IsLegacy, acta.VoidReason,
             acta.Items.OrderBy(i => i.LineNumber).Select(i => new ActaItemDto(
                 i.LineNumber, i.AssetId, i.AssetTag, i.EmitterLabel, i.ReceiverLabel, i.AssetType,
-                i.Characteristics, i.Storage, i.SerialNumber, i.Condition, i.Quantity)).ToList()));
+                i.Characteristics, i.Storage, i.SerialNumber, i.Condition, i.Quantity,
+                i.AssignmentId)).ToList()));
     }
 
     private static async Task<IResult> DownloadPdfAsync(Guid id, HelpdeskDbContext db, IFileStorage storage, CancellationToken ct)
@@ -128,7 +249,9 @@ public static class ActaEndpoints
             request.EmployeeId, request.AssetIds, request.ActaDate, request.City, request.Observations,
             request.EmitterName, request.EmitterPosition, request.ExpectedReturnAt,
             IssueImmediately: true,
-            Legacy: ToLegacy(request.Legacy)), ct);
+            Legacy: ToLegacy(request.Legacy),
+            LocationId: request.LocationId,
+            ReplacesActaId: request.ReplacesActaId), ct);
 
         // Firmar como emisor en el mismo paso ahorra abrir el acta sólo para estampar la rúbrica de TI.
         if (request.EmitterSignatureId is { } signatureId)
@@ -137,7 +260,7 @@ public static class ActaEndpoints
         return TypedResults.Created($"/api/actas/{acta.Id}", new { acta.Id, acta.Number });
     }
 
-    private static async Task ApplySavedSignatureAsync(
+    internal static async Task ApplySavedSignatureAsync(
         HelpdeskDbContext db, IActaService actas, IFileStorage storage,
         Guid actaId, bool isEmitter, Guid signatureId, CancellationToken ct)
     {
@@ -165,7 +288,9 @@ public static class ActaEndpoints
             request.EmployeeId, lines, request.ActaDate, request.City, request.Observations,
             request.ReceiverName, request.ReceiverPosition,
             IssueImmediately: true,
-            Legacy: ToLegacy(request.Legacy)), ct);
+            Legacy: ToLegacy(request.Legacy),
+            LocationId: request.LocationId,
+            ReplacesActaId: request.ReplacesActaId), ct);
 
         // En una devolución TI es el receptor, así que su firma va del lado del receptor.
         if (request.ReceiverSignatureId is { } signatureId)

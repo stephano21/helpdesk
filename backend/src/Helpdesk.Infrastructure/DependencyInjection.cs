@@ -41,6 +41,7 @@ public static class DependencyInjection
         services.AddSingleton<IJwtTokenService, JwtTokenService>();
         AddFileStorage(services, configuration);
         services.AddSingleton<IActaPdfGenerator, ActaPdfGenerator>();
+        services.AddSingleton<IExcelExporter, ExcelExporter>();
         services.AddSingleton<ISignatureImageProcessor, SignatureImageProcessor>();
         services.AddSingleton<ISlaCalculator, SlaCalculator>();
 
@@ -50,6 +51,7 @@ public static class DependencyInjection
         services.AddScoped<ICompanyProvisioningService, CompanyProvisioningService>();
         services.AddScoped<IDigitalAssetService, DigitalAssetService>();
         services.AddScoped<IActaService, ActaService>();
+        services.AddScoped<IAssetCustodyService, AssetCustodyService>();
         services.AddScoped<ITicketService, TicketService>();
         services.AddScoped<DatabaseSeeder>();
 

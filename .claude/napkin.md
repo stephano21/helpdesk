@@ -99,6 +99,11 @@
     como `MANUAL DE MARCA_ E-FACTURITY-05 (1).png`. Use `s3api list-objects-v2 --output json`.
     Ese error casi borra el logo de EFACTURITY.
 
+27. **Reemitir precarga el MISMO tipo**: la pantalla de reemisión arranca en Entrega si la anulada
+    era entrega, y emitirla vuelve a asignar los equipos. Para corregir el tipo hay que cambiar a la
+    pestaña Devolución en esa misma pantalla (la API acepta `replacesActaId` en ambos tipos y no
+    exige que coincidan). Sin eso, Carolina Peña (EF) quedó con 10 equipos fantasma en nov-2026.
+
 ## Comandos frecuentes
 
 ```bash

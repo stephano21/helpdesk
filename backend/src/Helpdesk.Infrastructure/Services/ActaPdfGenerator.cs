@@ -128,6 +128,11 @@ public class ActaPdfGenerator : IActaPdfGenerator
                 var position = acta.Type == ActaType.Delivery ? acta.ReceiverPosition : acta.EmitterPosition;
                 if (!string.IsNullOrWhiteSpace(position))
                     parties.Item().Text(t => { t.Span("CARGO").SemiBold(); t.Span($": {position.ToUpper(Es)}"); });
+
+                // En una custodia de área la persona firma por el sitio, no por sí misma: sin esta
+                // línea el acta diría que se llevó un televisor de 55 pulgadas a su casa.
+                if (!string.IsNullOrWhiteSpace(acta.LocationName))
+                    parties.Item().Text(t => { t.Span("UBICACIÓN").SemiBold(); t.Span($": {acta.LocationName.ToUpper(Es)}"); });
             });
 
             col.Item().PaddingTop(6).Text(acta.Type == ActaType.Delivery

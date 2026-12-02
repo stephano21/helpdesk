@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
 import { api, errorMessage } from '../lib/api'
-import type { Asset, AssetCondition, AssetStatus, Assignment, Employee, Paged } from '../lib/types'
+import type { Acta, Asset, AssetCondition, AssetStatus, Assignment, CustodyKind, Employee, Location, Paged } from '../lib/types'
 import { assetConditionLabel, assetStatusLabel } from '../lib/format'
 import { Badge, Button, EmptyState, ErrorNote, Field, Input, Loading, PageHeader, Panel, Tag, Textarea } from '../components/ui'
 import { Combobox, optionsFrom } from '../components/Combobox'
@@ -15,8 +15,15 @@ export default function NewActaPage() {
   const [params] = useSearchParams()
   const navigate = useNavigate()
 
+  // Reemisión: se llega aquí tras anular un acta para corregirla, y se precarga con lo mismo.
+  const replacesId = params.get('reemplaza')
+
   const [mode, setMode] = useState<Mode>(params.get('tipo') === 'devolucion' ? 'devolucion' : 'entrega')
+  // La contraparte del acta es una persona o una ubicación de la oficina. Se elige primero porque
+  // de ello depende qué equipos se listan y quién firma.
+  const [custodyKind, setCustodyKind] = useState<CustodyKind>(params.get('ubicacion') ? 'Location' : 'Employee')
   const [employeeId, setEmployeeId] = useState(params.get('empleado') ?? '')
+  const [locationId, setLocationId] = useState(params.get('ubicacion') ?? '')
   const [actaDate, setActaDate] = useState(new Date().toISOString().slice(0, 10))
   const [observations, setObservations] = useState('')
   const [expectedReturnAt, setExpectedReturnAt] = useState('')
@@ -30,6 +37,40 @@ export default function NewActaPage() {
 
   const savedSignatures = useSavedSignatures()
 
+  const replaced = useQuery({
+    queryKey: ['acta', replacesId],
+    queryFn: async () => (await api.get<Acta>(`/actas/${replacesId}`)).data,
+    enabled: Boolean(replacesId),
+  })
+
+  // Se copia una sola vez, al llegar los datos: después el formulario es del usuario y no debe
+  // pisarse lo que ya haya corregido.
+  const [prefilled, setPrefilled] = useState(false)
+  useEffect(() => {
+    const anterior = replaced.data
+    if (!anterior || prefilled) return
+
+    setPrefilled(true)
+    setMode(anterior.type === 'Return' ? 'devolucion' : 'entrega')
+    setActaDate(anterior.actaDate.slice(0, 10))
+    setObservations(anterior.observations ?? '')
+
+    if (anterior.locationId) {
+      setCustodyKind('Location')
+      setLocationId(anterior.locationId)
+    } else {
+      setCustodyKind('Employee')
+      // En una entrega el custodio recibe; en una devolución, entrega.
+      setEmployeeId((anterior.type === 'Return' ? anterior.emitterEmployeeId : anterior.receiverEmployeeId) ?? '')
+    }
+
+    // Una entrega se arma con equipos; una devolución, con las tenencias que se cerraron. Al
+    // anular, esas tenencias volvieron a estar abiertas, así que siguen siendo las mismas.
+    setSelectedAssets(anterior.type === 'Return'
+      ? anterior.items.map((i) => i.assignmentId).filter((v): v is string => Boolean(v))
+      : anterior.items.map((i) => i.assetId).filter((v): v is string => Boolean(v)))
+  }, [replaced.data, prefilled])
+
   // La firma predeterminada de TI se preselecciona: es la que se usa en casi todas las actas.
   useEffect(() => {
     if (signatureId || !savedSignatures.data) return
@@ -42,6 +83,15 @@ export default function NewActaPage() {
     queryFn: async () => (await api.get<Paged<Employee>>('/employees', { params: { pageSize: 200, status: 'Active' } })).data.items,
   })
 
+  const locations = useQuery({
+    queryKey: ['locations'],
+    queryFn: async () => (await api.get<Location[]>('/locations')).data,
+  })
+
+  const chosenLocation = locations.data?.find((l) => l.id === locationId)
+  // El custodio elegido, sea quien sea: sirve para saber si ya se puede seguir.
+  const custodianId = custodyKind === 'Location' ? locationId : employeeId
+
   const availableAssets = useQuery({
     queryKey: ['assets-available'],
     queryFn: async () => (await api.get<Paged<Asset>>('/assets', { params: { status: 'Available', pageSize: 200 } })).data.items,
@@ -49,9 +99,11 @@ export default function NewActaPage() {
   })
 
   const heldAssets = useQuery({
-    queryKey: ['employee-active-assets', employeeId],
-    queryFn: async () => (await api.get<Assignment[]>(`/employees/${employeeId}/assets`)).data,
-    enabled: mode === 'devolucion' && Boolean(employeeId),
+    queryKey: ['held-assets', custodyKind, custodianId],
+    queryFn: async () => (await api.get<Assignment[]>(
+      custodyKind === 'Location' ? `/locations/${custodianId}/assets` : `/employees/${custodianId}/assets`,
+    )).data,
+    enabled: mode === 'devolucion' && Boolean(custodianId),
   })
 
   // Al cargar los equipos en poder de la persona, cada línea arranca en "Bueno / Disponible".
@@ -75,7 +127,9 @@ export default function NewActaPage() {
     mutationFn: async () => {
       if (mode === 'entrega') {
         const { data } = await api.post<{ id: string }>('/actas/delivery', {
-          employeeId,
+          employeeId: custodyKind === 'Employee' ? employeeId : null,
+          locationId: custodyKind === 'Location' ? locationId : null,
+          replacesActaId: replacesId,
           assetIds: selectedAssets,
           actaDate,
           observations: observations || null,
@@ -87,7 +141,9 @@ export default function NewActaPage() {
       }
 
       const { data } = await api.post<{ id: string }>('/actas/return', {
-        employeeId,
+        employeeId: custodyKind === 'Employee' ? employeeId : null,
+        locationId: custodyKind === 'Location' ? locationId : null,
+        replacesActaId: replacesId,
         actaDate,
         observations: observations || null,
         receiverSignatureId: signatureId,
@@ -122,7 +178,14 @@ export default function NewActaPage() {
     setSelectedAssets([])
   }
 
-  const canSubmit = Boolean(employeeId) && selectedAssets.length > 0
+  function changeCustodyKind(next: CustodyKind) {
+    setCustodyKind(next)
+    setSelectedAssets([])
+  }
+
+  // Sin responsable no hay quién firme por el área, y la API lo rechaza: se avisa antes de intentarlo.
+  const missingResponsible = custodyKind === 'Location' && Boolean(chosenLocation) && !chosenLocation!.responsibleEmployeeId
+  const canSubmit = Boolean(custodianId) && selectedAssets.length > 0 && !missingResponsible
 
   return (
     <>
@@ -135,10 +198,70 @@ export default function NewActaPage() {
         title={mode === 'entrega' ? 'Acta de entrega' : 'Acta de devolución'}
         description={
           mode === 'entrega'
-            ? 'El departamento de TI entrega equipos a una persona. El número y el PDF se generan al emitirla.'
-            : 'La persona devuelve equipos al departamento de TI. Indique en qué estado vuelve cada uno.'
+            ? 'El departamento de TI entrega equipos a una persona o los deja en servicio en una ubicación. El número y el PDF se generan al emitirla.'
+            : 'Los equipos vuelven al departamento de TI. Indique en qué estado vuelve cada uno.'
         }
       />
+
+      {replaced.data && (
+        <p
+          className="mb-4 rounded-sm border px-3 py-2 text-[13px]"
+          style={{
+            borderColor: 'color-mix(in oklab, var(--brand) 35%, transparent)',
+            background: 'color-mix(in oklab, var(--brand) 6%, transparent)',
+          }}
+        >
+          Reemplaza a{' '}
+          <Link to={`/actas/${replaced.data.id}`} className="font-semibold hover:underline" style={{ color: 'var(--brand)' }}>
+            {replaced.data.number}
+          </Link>
+          , anulada{replaced.data.voidReason ? ` por «${replaced.data.voidReason}»` : ''}. Se copiaron la persona,
+          los equipos y las observaciones: corrija lo que estaba mal y emítala. La nueva llevará su
+          propio número y las dos quedarán enlazadas.
+        </p>
+      )}
+
+      {/* Reemitir arranca con el tipo de la anulada, y emitir otra entrega vuelve a asignar los
+          equipos. Si el error fue justamente el tipo, el cambio tiene que saltar a la vista. */}
+      {replaced.data && (() => {
+        const original: Mode = replaced.data.type === 'Return' ? 'devolucion' : 'entrega'
+        const otro: Mode = original === 'entrega' ? 'devolucion' : 'entrega'
+        const nombre = (m: Mode) => (m === 'entrega' ? 'entrega' : 'devolución')
+        const motivo = (replaced.data.voidReason ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+        const sugiereOtro = motivo.includes(otro === 'entrega' ? 'entrega' : 'devolucion')
+
+        if (mode !== original) {
+          return (
+            <p className="mb-4 rounded-sm border px-3 py-2 text-[13px]" style={{ borderColor: 'var(--line)' }}>
+              Cambió el tipo: la anulada era de {nombre(original)} y ésta será de {nombre(mode)}.
+              {mode === 'devolucion'
+                ? ' Marque los equipos que la persona devuelve de los que tiene hoy a su cargo.'
+                : ' Elija los equipos a entregar entre los disponibles.'}
+            </p>
+          )
+        }
+
+        return (
+          <div
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-sm border px-3 py-2 text-[13px]"
+            style={sugiereOtro
+              ? { borderColor: 'var(--color-signal)', background: 'color-mix(in oklab, var(--color-signal) 10%, transparent)' }
+              : { borderColor: 'var(--line)' }}
+          >
+            <span>
+              {sugiereOtro
+                ? <><strong>El motivo de anulación indica que debía ser de {nombre(otro)}.</strong>{' '}</>
+                : <>¿El error fue el tipo de acta?{' '}</>}
+              {original === 'entrega'
+                ? 'Emitir otra entrega volverá a asignar estos equipos a la persona.'
+                : 'Emitir otra devolución volverá a cerrar estas tenencias.'}
+            </span>
+            <Button type="button" variant={sugiereOtro ? 'primary' : 'secondary'} onClick={() => changeMode(otro)}>
+              Cambiar a {nombre(otro)}
+            </Button>
+          </div>
+        )
+      })()}
 
       <div className="mb-4 inline-flex rounded-sm border p-0.5" style={{ borderColor: 'var(--line)', background: 'var(--panel)' }} role="tablist">
         {(['entrega', 'devolucion'] as Mode[]).map((value) => (
@@ -159,21 +282,66 @@ export default function NewActaPage() {
       <form onSubmit={(e) => { e.preventDefault(); setError(null); create.mutate() }} className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <div className="space-y-4">
           <Panel title={mode === 'entrega' ? 'Quién recibe' : 'Quién devuelve'}>
-            <div className="px-4 py-4">
-              <Combobox
-                label="Persona"
-                required
-                value={employeeId}
-                onChange={(next) => { setEmployeeId(next); setSelectedAssets([]) }}
-                placeholder="Seleccione una persona"
-                searchPlaceholder="Nombre, cargo o área…"
-                emptyMessage="Ninguna persona coincide"
-                options={(employees.data ?? []).map((employee) => ({
-                  value: employee.id,
-                  label: employee.fullName,
-                  hint: [employee.position, employee.department].filter(Boolean).join(' · ') || undefined,
-                }))}
-              />
+            <div className="space-y-4 px-4 py-4">
+              <div className="inline-flex rounded-sm border p-0.5" style={{ borderColor: 'var(--line)' }} role="tablist">
+                {([['Employee', 'Una persona'], ['Location', 'Una ubicación']] as [CustodyKind, string][]).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="tab"
+                    aria-selected={custodyKind === value}
+                    onClick={() => changeCustodyKind(value)}
+                    className="rounded-sm px-3 py-1.5 text-[13px] font-semibold transition-colors"
+                    style={custodyKind === value ? { background: 'var(--brand)', color: '#fff' } : { color: 'var(--text-muted)' }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {custodyKind === 'Employee' ? (
+                <Combobox
+                  label="Persona"
+                  required
+                  value={employeeId}
+                  onChange={(next) => { setEmployeeId(next); setSelectedAssets([]) }}
+                  placeholder="Seleccione una persona"
+                  searchPlaceholder="Nombre, cargo o área…"
+                  emptyMessage="Ninguna persona coincide"
+                  options={(employees.data ?? []).map((employee) => ({
+                    value: employee.id,
+                    label: employee.fullName,
+                    hint: [employee.position, employee.department].filter(Boolean).join(' · ') || undefined,
+                  }))}
+                />
+              ) : (
+                <>
+                  <Combobox
+                    label="Ubicación"
+                    required
+                    value={locationId}
+                    onChange={(next) => { setLocationId(next); setSelectedAssets([]) }}
+                    placeholder="Seleccione una ubicación"
+                    searchPlaceholder="Sala, bodega, recepción…"
+                    emptyMessage="Créela en Configuración → Ubicaciones"
+                    options={(locations.data ?? []).map((location) => ({
+                      value: location.id,
+                      label: location.name,
+                      hint: location.responsibleName ?? 'Sin responsable',
+                    }))}
+                  />
+
+                  {missingResponsible ? (
+                    <ErrorNote message={`«${chosenLocation!.name}» no tiene responsable y el acta necesita quién la firme. Asígnele uno en Configuración → Ubicaciones, o ponga los equipos en servicio sin acta desde la ficha del equipo.`} />
+                  ) : chosenLocation?.responsibleName ? (
+                    <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                      Firma por el área <strong>{chosenLocation.responsibleName}</strong>
+                      {chosenLocation.responsiblePosition && `, ${chosenLocation.responsiblePosition}`}.
+                      El acta imprime la ubicación, para que quede claro que no se la lleva a título personal.
+                    </p>
+                  ) : null}
+                </>
+              )}
             </div>
           </Panel>
 
@@ -205,11 +373,19 @@ export default function NewActaPage() {
                   ))}
                 </ul>
               )
-            ) : !employeeId ? (
-              <EmptyState title="Elija primero la persona" description="Se listarán los equipos que tiene en su poder." />
+            ) : !custodianId ? (
+              <EmptyState
+                title={custodyKind === 'Location' ? 'Elija primero la ubicación' : 'Elija primero la persona'}
+                description={custodyKind === 'Location'
+                  ? 'Se listarán los equipos en servicio en ese sitio.'
+                  : 'Se listarán los equipos que tiene en su poder.'}
+              />
             ) : heldAssets.isLoading ? <Loading /> :
               (heldAssets.data?.length ?? 0) === 0 ? (
-                <EmptyState title="Esta persona no tiene equipos" description="No hay nada que devolver." />
+                <EmptyState
+                  title={custodyKind === 'Location' ? 'Esta ubicación no tiene equipos' : 'Esta persona no tiene equipos'}
+                  description="No hay nada que devolver."
+                />
               ) : (
                 <ul className="max-h-[420px] overflow-y-auto">
                   {heldAssets.data!.map((assignment) => {

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Ban, Download, Eraser, Pencil, RefreshCw, Upload, UserCog } from 'lucide-react'
+import { ArrowLeft, Ban, Download, Eraser, FileSignature, Pencil, RefreshCw, Upload, UserCog } from 'lucide-react'
 import { api, errorMessage, readSession } from '../lib/api'
 import type { Acta } from '../lib/types'
 import { actaStatusLabel, actaTypeLabel, formatDate, formatDateTime } from '../lib/format'
@@ -12,12 +12,15 @@ import { useAuth } from '../lib/auth'
 
 export default function ActaDetailPage() {
   const { id = '' } = useParams()
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { isCompanyAdmin } = useAuth()
   const fileInput = useRef<HTMLInputElement>(null)
   const [error, setError] = useState<string | null>(null)
   const [voiding, setVoiding] = useState(false)
   const [voidReason, setVoidReason] = useState('')
+  // Anular para corregir: tras anular se abre la nueva acta ya precargada con lo mismo.
+  const [reissue, setReissue] = useState(false)
   const [editing, setEditing] = useState(false)
 
   const acta = useQuery({
@@ -73,7 +76,12 @@ export default function ActaDetailPage() {
 
   const voidActa = useMutation({
     mutationFn: async () => api.post(`/actas/${id}/void`, { reason: voidReason }),
-    onSuccess: () => { setVoiding(false); setVoidReason(''); invalidate() },
+    onSuccess: () => {
+      setVoiding(false)
+      setVoidReason('')
+      invalidate()
+      if (reissue) navigate(`/actas/nueva?reemplaza=${id}`)
+    },
     onError: (cause) => setError(errorMessage(cause, 'No se pudo anular el acta.')),
   })
 
@@ -142,6 +150,34 @@ export default function ActaDetailPage() {
         </div>
       )}
 
+      {/* El vínculo entre la anulada y su reemplazo es lo que hace auditable la corrección:
+          la serie cuenta sola qué pasó, sin que nadie tenga que acordarse. */}
+      {(doc.replacedByActaId || doc.replacesActaId) && (
+        <p
+          className="mb-4 flex flex-wrap items-center gap-1.5 rounded-sm border px-3 py-2 text-[13px]"
+          style={{ borderColor: 'var(--line)', color: 'var(--text-muted)' }}
+        >
+          <FileSignature size={14} aria-hidden />
+          {doc.replacedByActaId && (
+            <>
+              Esta acta fue reemplazada por{' '}
+              <Link to={`/actas/${doc.replacedByActaId}`} className="font-semibold hover:underline" style={{ color: 'var(--brand)' }}>
+                {doc.replacedByActaNumber}
+              </Link>
+              {doc.replacesActaId && ' · '}
+            </>
+          )}
+          {doc.replacesActaId && (
+            <>
+              Reemplaza a{' '}
+              <Link to={`/actas/${doc.replacesActaId}`} className="font-semibold hover:underline" style={{ color: 'var(--brand)' }}>
+                {doc.replacesActaNumber}
+              </Link>
+            </>
+          )}
+        </p>
+      )}
+
       <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <div className="space-y-4">
           <Panel title="Partes">
@@ -165,6 +201,17 @@ export default function ActaDetailPage() {
                 onQuitar={() => removeSignature.mutate(false)}
               />
             </div>
+
+            {/* Sin esta línea el acta parecería decir que alguien se llevó el televisor a su casa. */}
+            {doc.locationName && (
+              <p className="border-t px-4 py-3 text-[13px]" style={{ borderColor: 'var(--line)' }}>
+                <span className="eyebrow">Custodia de área</span>
+                <span className="mt-1 block" style={{ color: 'var(--text-muted)' }}>
+                  Los equipos quedan en servicio en <strong style={{ color: 'var(--text)' }}>{doc.locationName}</strong>.
+                  Quien firma lo hace como responsable del área, no a título personal.
+                </span>
+              </p>
+            )}
           </Panel>
 
           <Panel title={`Equipos (${doc.items.length})`}>
@@ -278,12 +325,12 @@ export default function ActaDetailPage() {
                   <div className="space-y-2">
                     <Textarea
                       rows={2}
-                      placeholder="Motivo de la anulación"
+                      placeholder={reissue ? 'Qué estaba mal en esta acta' : 'Motivo de la anulación'}
                       value={voidReason}
                       onChange={(e) => setVoidReason(e.target.value)}
                     />
                     <div className="flex gap-2">
-                      <Button className="flex-1" onClick={() => setVoiding(false)}>Cancelar</Button>
+                      <Button className="flex-1" onClick={() => { setVoiding(false); setReissue(false) }}>Cancelar</Button>
                       <Button
                         className="flex-1"
                         variant="danger"
@@ -291,17 +338,29 @@ export default function ActaDetailPage() {
                         disabled={voidReason.trim().length < 4}
                         onClick={() => voidActa.mutate()}
                       >
-                        Anular acta
+                        {reissue ? 'Anular y continuar' : 'Anular acta'}
                       </Button>
                     </div>
                     <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                      Anular revierte el inventario: una entrega libera los equipos y una devolución vuelve a asignarlos.
+                      {reissue
+                        ? 'Se anula esta acta y se abre una nueva con la misma persona, los mismos equipos y las mismas observaciones, para que sólo corrija lo que estaba mal.'
+                        : 'Anular revierte el inventario: una entrega libera los equipos y una devolución vuelve a asignarlos.'}
                     </p>
                   </div>
                 ) : (
-                  <Button className="w-full" variant="danger" onClick={() => setVoiding(true)}>
-                    <Ban size={14} /> Anular acta
-                  </Button>
+                  <>
+                    {/*
+                      Un acta emitida no se edita: es un documento numerado. Para corregirla se
+                      anula y se emite otra, y la serie queda contando lo que pasó. Esto hace ese
+                      camino de dos clics en vez de obligar a rehacer el acta entera a mano.
+                    */}
+                    <Button className="w-full" onClick={() => { setReissue(true); setVoiding(true) }}>
+                      <FileSignature size={14} /> Anular y reemitir
+                    </Button>
+                    <Button className="w-full" variant="danger" onClick={() => { setReissue(false); setVoiding(true) }}>
+                      <Ban size={14} /> Anular acta
+                    </Button>
+                  </>
                 )
               )}
 

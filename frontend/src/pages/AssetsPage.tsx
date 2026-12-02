@@ -1,16 +1,21 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, Search } from 'lucide-react'
-import { api, errorMessage } from '../lib/api'
-import type { Asset, AssetCategory, AssetStatus, Paged } from '../lib/types'
+import { Link, useSearchParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { MapPin, Pencil, Plus, Search } from 'lucide-react'
+import { api } from '../lib/api'
+import type { Asset, AssetCategory, AssetListSummary, AssetStatus, Location, Paged } from '../lib/types'
 import { assetConditionLabel, assetStatusLabel, formatMoney } from '../lib/format'
-import { Badge, Button, EmptyState, ErrorNote, Field, Input, Loading, PageHeader, Panel, Tag, Textarea } from '../components/ui'
+import { Badge, Button, EmptyState, Input, Loading, PageHeader, Panel, Tag } from '../components/ui'
 import { Combobox, optionsFrom } from '../components/Combobox'
+import { AssetDialog } from '../components/AssetDialog'
+import { EditAssetDialog } from '../components/EditAssetDialog'
+import { TablePager } from '../components/TablePager'
+import { ExportButton, SummaryStrip } from '../components/SummaryStrip'
 
 const statusTone: Record<AssetStatus, 'neutral' | 'good' | 'warning' | 'critical' | 'brand'> = {
   Available: 'good',
   Assigned: 'brand',
+  InService: 'brand',
   InRepair: 'warning',
   Reserved: 'neutral',
   Retired: 'neutral',
@@ -19,23 +24,45 @@ const statusTone: Record<AssetStatus, 'neutral' | 'good' | 'warning' | 'critical
 }
 
 export default function AssetsPage() {
+  const [params] = useSearchParams()
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<string>('')
   const [categoryId, setCategoryId] = useState<string>('')
+  // Se llega aquí desde la lista de ubicaciones con «¿qué hay en esta sala?» en la cabeza.
+  const [locationId, setLocationId] = useState<string>(params.get('ubicacion') ?? '')
   const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(25)
   const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState<Asset | null>(null)
+
+  // Los filtros viajan juntos al listado, al resumen y a la exportación: las tres cosas tienen que
+  // hablar del mismo conjunto de equipos.
+  const filters = {
+    search: search || undefined,
+    status: status || undefined,
+    categoryId: categoryId || undefined,
+    locationId: locationId || undefined,
+  }
 
   const categories = useQuery({
     queryKey: ['asset-categories'],
     queryFn: async () => (await api.get<AssetCategory[]>('/asset-categories')).data,
   })
 
+  const locations = useQuery({
+    queryKey: ['locations'],
+    queryFn: async () => (await api.get<Location[]>('/locations')).data,
+  })
+
   const assets = useQuery({
-    queryKey: ['assets', search, status, categoryId, page],
-    queryFn: async () =>
-      (await api.get<Paged<Asset>>('/assets', {
-        params: { search: search || undefined, status: status || undefined, categoryId: categoryId || undefined, page, pageSize: 25 },
-      })).data,
+    queryKey: ['assets', filters, page, pageSize],
+    queryFn: async () => (await api.get<Paged<Asset>>('/assets', { params: { ...filters, page, pageSize } })).data,
+  })
+
+  // La clave no incluye la página: cambiar de página no debe recalcular los totales.
+  const summary = useQuery({
+    queryKey: ['assets-summary', filters],
+    queryFn: async () => (await api.get<AssetListSummary>('/assets/summary', { params: filters })).data,
   })
 
   return (
@@ -44,7 +71,12 @@ export default function AssetsPage() {
         eyebrow="Inventario"
         title="Equipos"
         description="Cada equipo con su etiqueta, su serie y quién lo tiene ahora."
-        actions={<Button variant="primary" onClick={() => setCreating(true)}><Plus size={14} /> Registrar equipo</Button>}
+        actions={
+          <>
+            <ExportButton endpoint="/assets/export" params={filters} disabled={summary.data?.total === 0} />
+            <Button variant="primary" onClick={() => setCreating(true)}><Plus size={14} /> Registrar equipo</Button>
+          </>
+        }
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -77,7 +109,31 @@ export default function AssetsPage() {
             ...(categories.data ?? []).map((category) => ({ value: category.id, label: category.name })),
           ]}
         />
+
+        <Combobox
+          srLabel="Filtrar por ubicación"
+          className="w-[190px]"
+          value={locationId}
+          onChange={(next) => { setLocationId(next); setPage(1) }}
+          searchPlaceholder="Sala, bodega, recepción…"
+          options={[
+            { value: '', label: 'Todas las ubicaciones' },
+            ...(locations.data ?? []).map((location) => ({ value: location.id, label: location.name })),
+          ]}
+        />
       </div>
+
+      <SummaryStrip
+        loading={summary.isFetching}
+        figures={summary.data ? [
+          { label: 'Equipos', value: summary.data.total },
+          { label: 'Asignados', value: summary.data.assigned },
+          { label: 'En servicio', value: summary.data.inService },
+          { label: 'Disponibles', value: summary.data.available },
+          { label: 'En reparación', value: summary.data.inRepair, tone: summary.data.inRepair > 0 ? 'warning' : 'neutral' },
+          { label: 'Valor de compra', value: formatMoney(summary.data.totalValue) },
+        ] : []}
+      />
 
       <Panel>
         {assets.isLoading ? (
@@ -94,7 +150,7 @@ export default function AssetsPage() {
               <thead>
                 <tr>
                   <th>Etiqueta</th><th>Equipo</th><th>Tipo</th><th>Serie</th>
-                  <th>Estado</th><th>Condición</th><th>En poder de</th><th className="text-right">Costo</th>
+                  <th>Estado</th><th>Condición</th><th>En poder de</th><th className="text-right">Costo</th><th />
                 </tr>
               </thead>
               <tbody>
@@ -114,13 +170,25 @@ export default function AssetsPage() {
                     <td><Badge tone={statusTone[asset.status]}>{assetStatusLabel[asset.status]}</Badge></td>
                     <td>{assetConditionLabel[asset.condition]}</td>
                     <td>
-                      {asset.currentAssignment ? (
+                      {!asset.currentAssignment ? (
+                        <span style={{ color: 'var(--text-muted)' }}>—</span>
+                      ) : asset.currentAssignment.kind === 'Location' ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <MapPin size={13} aria-hidden style={{ color: 'var(--text-muted)' }} />
+                          {asset.currentAssignment.locationName}
+                        </span>
+                      ) : (
                         <Link to={`/personas/${asset.currentAssignment.employeeId}`} className="hover:underline">
                           {asset.currentAssignment.employeeName}
                         </Link>
-                      ) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                      )}
                     </td>
                     <td className="text-right tabular-nums">{formatMoney(asset.purchaseCost)}</td>
+                    <td className="text-right">
+                      <Button onClick={() => setEditing(asset)} aria-label={`Editar ${asset.assetTag}`}>
+                        <Pencil size={13} /> Editar
+                      </Button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -129,122 +197,33 @@ export default function AssetsPage() {
         )}
       </Panel>
 
-      {assets.data && assets.data.totalPages > 1 && (
-        <nav className="mt-3 flex items-center justify-between text-[13px]">
-          <span style={{ color: 'var(--text-muted)' }}>
-            {assets.data.total} equipos · página {assets.data.page} de {assets.data.totalPages}
-          </span>
-          <div className="flex gap-2">
-            <Button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>Anterior</Button>
-            <Button onClick={() => setPage((p) => p + 1)} disabled={page >= assets.data.totalPages}>Siguiente</Button>
-          </div>
-        </nav>
+      {assets.data && (
+        <TablePager
+          total={assets.data.total}
+          page={assets.data.page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(size) => { setPageSize(size); setPage(1) }}
+          noun="equipos"
+        />
       )}
 
-      {creating && <NewAssetDialog categories={categories.data ?? []} onClose={() => setCreating(false)} />}
+      {editing && (
+        <EditAssetDialog
+          asset={editing}
+          categories={categories.data ?? []}
+          locations={locations.data ?? []}
+          onClose={() => setEditing(null)}
+        />
+      )}
+
+      {creating && (
+        <AssetDialog
+          categories={categories.data ?? []}
+          locations={locations.data ?? []}
+          onClose={() => setCreating(false)}
+        />
+      )}
     </>
-  )
-}
-
-function NewAssetDialog({ categories, onClose }: { categories: AssetCategory[]; onClose: () => void }) {
-  const queryClient = useQueryClient()
-  const [form, setForm] = useState({
-    name: '', categoryId: categories[0]?.id ?? '', brand: '', model: '',
-    serialNumber: '', characteristics: '', storage: '', condition: 'Good', purchaseCost: '',
-    purchaseDate: '', supplierName: '', invoiceNumber: '', warrantyUntil: '', location: '', notes: '',
-  })
-  const [error, setError] = useState<string | null>(null)
-
-  const category = categories.find((c) => c.id === form.categoryId)
-
-  const create = useMutation({
-    mutationFn: async () =>
-      api.post('/assets', {
-        ...form,
-        purchaseCost: form.purchaseCost ? Number(form.purchaseCost) : null,
-        purchaseDate: form.purchaseDate || null,
-        warrantyUntil: form.warrantyUntil || null,
-        serialNumber: form.serialNumber || null,
-        status: 'Available',
-        currency: 'USD',
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['assets'] })
-      onClose()
-    },
-    onError: (cause) => setError(errorMessage(cause, 'No se pudo registrar el equipo.')),
-  })
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4 py-10">
-      <div className="panel w-full max-w-2xl" style={{ background: 'var(--panel)' }}>
-        <header className="border-b px-5 py-4" style={{ borderColor: 'var(--line)' }}>
-          <h2 className="text-[17px] font-bold">Registrar equipo</h2>
-          <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-            La etiqueta interna se asigna sola al guardar, según la empresa y el tipo. Los datos de
-            serie, características y almacenamiento son los que se imprimen en el acta.
-          </p>
-        </header>
-
-        <form
-          className="grid gap-4 px-5 py-5 sm:grid-cols-2"
-          onSubmit={(e) => { e.preventDefault(); setError(null); create.mutate() }}
-        >
-          <Combobox
-            label="Tipo de equipo"
-            required
-            value={form.categoryId}
-            onChange={(next) => setForm({ ...form, categoryId: next })}
-            options={categories.map((c) => ({ value: c.id, label: c.name }))}
-            searchPlaceholder="Laptop, monitor, teclado…"
-          />
-
-          <Field label="Nombre" required>
-            <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required placeholder="Laptop Dell Latitude 5440" />
-          </Field>
-
-          <Field label="Número de serie" required={category?.requiresSerial}>
-            <Input value={form.serialNumber} onChange={(e) => setForm({ ...form, serialNumber: e.target.value })} required={category?.requiresSerial} />
-          </Field>
-
-          <Field label="Marca"><Input value={form.brand} onChange={(e) => setForm({ ...form, brand: e.target.value })} /></Field>
-          <Field label="Modelo"><Input value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} /></Field>
-
-          <Field label="Características" hint="Columna CARACTERÍSTICAS del acta.">
-            <Input value={form.characteristics} onChange={(e) => setForm({ ...form, characteristics: e.target.value })} placeholder="Core i7 12va, 16 GB RAM" />
-          </Field>
-
-          <Field label="Almacenamiento" hint="Columna ALMACENAMIENTO del acta.">
-            <Input value={form.storage} onChange={(e) => setForm({ ...form, storage: e.target.value })} placeholder="SSD 512 GB" />
-          </Field>
-
-          <Combobox
-            label="Condición"
-            value={form.condition}
-            onChange={(next) => setForm({ ...form, condition: next })}
-            options={optionsFrom(assetConditionLabel)}
-          />
-
-          <Field label="Ubicación"><Input value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} placeholder="Oficina Guayaquil" /></Field>
-
-          <Field label="Fecha de compra"><Input type="date" value={form.purchaseDate} onChange={(e) => setForm({ ...form, purchaseDate: e.target.value })} /></Field>
-          <Field label="Costo (USD)"><Input type="number" step="0.01" min="0" value={form.purchaseCost} onChange={(e) => setForm({ ...form, purchaseCost: e.target.value })} /></Field>
-          <Field label="Proveedor"><Input value={form.supplierName} onChange={(e) => setForm({ ...form, supplierName: e.target.value })} /></Field>
-          <Field label="Factura"><Input value={form.invoiceNumber} onChange={(e) => setForm({ ...form, invoiceNumber: e.target.value })} /></Field>
-          <Field label="Garantía hasta"><Input type="date" value={form.warrantyUntil} onChange={(e) => setForm({ ...form, warrantyUntil: e.target.value })} /></Field>
-
-          <div className="sm:col-span-2">
-            <Field label="Notas"><Textarea rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
-          </div>
-
-          {error && <div className="sm:col-span-2"><ErrorNote message={error} /></div>}
-
-          <div className="flex justify-end gap-2 sm:col-span-2">
-            <Button type="button" onClick={onClose}>Cancelar</Button>
-            <Button type="submit" variant="primary" loading={create.isPending}>Registrar equipo</Button>
-          </div>
-        </form>
-      </div>
-    </div>
   )
 }

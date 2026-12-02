@@ -26,6 +26,7 @@ public static class DashboardEndpoints
                 Total = g.Count(),
                 Available = g.Count(a => a.Status == AssetStatus.Available),
                 Assigned = g.Count(a => a.Status == AssetStatus.Assigned),
+                InService = g.Count(a => a.Status == AssetStatus.InService),
                 InRepair = g.Count(a => a.Status == AssetStatus.InRepair),
                 Retired = g.Count(a => a.Status == AssetStatus.Retired),
                 TotalValue = g.Sum(a => a.PurchaseCost ?? 0)
@@ -96,7 +97,7 @@ public static class DashboardEndpoints
             .Take(8)
             .Select(a => new ActaListItem(
                 a.Id, a.Number, a.Type, a.Status, a.ActaDate, a.EmitterName, a.ReceiverName,
-                a.Items.Count, a.SignedScanPath != null, a.IsLegacy))
+                a.Items.Count, a.SignedScanPath != null, a.IsLegacy, a.LocationName))
             .ToListAsync(ct);
 
         var overdue = (await db.AssetAssignments.AsNoTracking()
@@ -108,19 +109,20 @@ public static class DashboardEndpoints
                     a.Id,
                     a.Asset.AssetTag,
                     AssetName = a.Asset.Name,
-                    EmployeeName = a.Employee.FullName,
+                    CustodianName = a.Employee != null ? a.Employee.FullName : a.Location!.Name,
                     ExpectedReturnAt = a.ExpectedReturnAt!.Value
                 })
                 .ToListAsync(ct))
             .Select(a => new OverdueAssignment(
-                a.Id, a.AssetTag, a.AssetName, a.EmployeeName, a.ExpectedReturnAt,
+                a.Id, a.AssetTag, a.AssetName, a.CustodianName, a.ExpectedReturnAt,
                 (int)(now - a.ExpectedReturnAt).TotalDays))
             .ToList();
 
         return TypedResults.Ok(new DashboardSummary(
             new AssetSummary(
                 assetStats?.Total ?? 0, assetStats?.Available ?? 0, assetStats?.Assigned ?? 0,
-                assetStats?.InRepair ?? 0, assetStats?.Retired ?? 0, assetStats?.TotalValue ?? 0),
+                assetStats?.InService ?? 0, assetStats?.InRepair ?? 0, assetStats?.Retired ?? 0,
+                assetStats?.TotalValue ?? 0),
             new TicketSummary(
                 ticketStats?.Open ?? 0, ticketStats?.New ?? 0, ticketStats?.Pending ?? 0,
                 ticketStats?.Resolved30 ?? 0, ticketStats?.Breached ?? 0, Math.Round(avgResolutionHours, 1)),

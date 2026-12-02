@@ -34,6 +34,13 @@ public static class Paging
 {
     public const int MaxPageSize = 200;
 
+    /// <summary>
+    /// Tope de filas por exportación. No es un capricho: sin él, un filtro mal puesto arma en
+    /// memoria un libro de cientos de miles de filas y tumba la API. Al alcanzarlo el archivo sale
+    /// igual, recortado y avisándolo dentro.
+    /// </summary>
+    public const int MaxExportRows = 20_000;
+
     public static (int Page, int PageSize) Normalize(int? page, int? pageSize) =>
         (Math.Max(1, page ?? 1), Math.Clamp(pageSize ?? 25, 1, MaxPageSize));
 }

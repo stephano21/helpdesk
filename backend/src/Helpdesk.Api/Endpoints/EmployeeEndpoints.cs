@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using System.Text.Json;
 using Helpdesk.Api.Auth;
 using Helpdesk.Api.Common;
 using Helpdesk.Api.Contracts;
@@ -18,11 +19,15 @@ public static class EmployeeEndpoints
         var group = app.MapGroup("/api/employees").WithTags("Empleados").RequireAuthorization(Policies.Technician);
 
         group.MapGet("/", ListAsync);
+        group.MapGet("/summary", GetSummaryAsync);
+        group.MapGet("/export", ExportAsync);
         group.MapGet("/{id:guid}", GetAsync);
         group.MapPost("/", CreateAsync);
         group.MapPut("/{id:guid}", UpdateAsync);
         group.MapDelete("/{id:guid}", DeleteAsync).RequireAuthorization(Policies.CompanyAdmin);
         group.MapGet("/{id:guid}/assets", GetAssetsAsync);
+        group.MapGet("/{id:guid}/elsewhere", GetElsewhereAsync);
+        group.MapPost("/{id:guid}/transfer", TransferAsync).RequireAuthorization(Policies.CompanyAdmin);
         group.MapPost("/{id:guid}/portal-access", GrantPortalAccessAsync).RequireAuthorization(Policies.CompanyAdmin);
         group.MapDelete("/{id:guid}/portal-access", RevokePortalAccessAsync).RequireAuthorization(Policies.CompanyAdmin);
     }
@@ -31,6 +36,22 @@ public static class EmployeeEndpoints
         HelpdeskDbContext db, string? search, EmployeeStatus? status, int? page, int? pageSize, CancellationToken ct)
     {
         var (currentPage, size) = Paging.Normalize(page, pageSize);
+        var query = Filter(db, search, status);
+
+        var total = await query.CountAsync(ct);
+        var items = await query
+            .OrderBy(e => e.FullName)
+            .Skip((currentPage - 1) * size)
+            .Take(size)
+            .Select(Project(db))
+            .ToListAsync(ct);
+
+        return TypedResults.Ok(new PagedResult<EmployeeDto>(items, total, currentPage, size));
+    }
+
+    /// <summary>Filtros del listado, compartidos por el listado, el resumen y la exportación.</summary>
+    private static IQueryable<Employee> Filter(HelpdeskDbContext db, string? search, EmployeeStatus? status)
+    {
         var query = db.Employees.AsNoTracking();
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -45,16 +66,85 @@ public static class EmployeeEndpoints
 
         if (status is { } value) query = query.Where(e => e.Status == value);
 
-        var total = await query.CountAsync(ct);
-        var items = await query
+        return query;
+    }
+
+    private static async Task<IResult> GetSummaryAsync(
+        HelpdeskDbContext db, string? search, EmployeeStatus? status, CancellationToken ct)
+    {
+        var query = Filter(db, search, status);
+
+        var summary = await query
+            .GroupBy(e => 1)
+            .Select(g => new EmployeeListSummary(
+                g.Count(),
+                g.Count(e => e.Status == EmployeeStatus.Active),
+                g.Count(e => e.Status == EmployeeStatus.OnLeave),
+                g.Count(e => e.Status == EmployeeStatus.Inactive),
+                g.Count(e => e.Assignments.Any(a => a.Status == AssignmentStatus.Active)),
+                g.Count(e => e.UserId != null)))
+            .FirstOrDefaultAsync(ct);
+
+        return TypedResults.Ok(summary ?? new EmployeeListSummary(0, 0, 0, 0, 0, 0));
+    }
+
+    private static async Task<IResult> ExportAsync(
+        HelpdeskDbContext db, IExcelExporter excel, ITenantContext tenant,
+        string? search, EmployeeStatus? status, CancellationToken ct)
+    {
+        var company = await db.Companies.AsNoTracking().FirstOrDefaultAsync(c => c.Id == tenant.CompanyId, ct);
+        if (company is null) return TypedResults.Problem("Empresa no encontrada.", statusCode: 400);
+
+        var rows = await Filter(db, search, status)
             .OrderBy(e => e.FullName)
-            .Skip((currentPage - 1) * size)
-            .Take(size)
-            .Select(Project(db))
+            .Take(Paging.MaxExportRows + 1)
+            .Select(e => new
+            {
+                e.Code, e.FullName, e.DocumentId, e.Position, e.Department, e.Email, e.Phone,
+                e.Location, e.Status, e.HireDate, e.TerminationDate,
+                Equipos = e.Assignments.Count(a => a.Status == AssignmentStatus.Active),
+                Portal = e.UserId != null
+            })
             .ToListAsync(ct);
 
-        return TypedResults.Ok(new PagedResult<EmployeeDto>(items, total, currentPage, size));
+        var truncated = rows.Count > Paging.MaxExportRows;
+        if (truncated) rows.RemoveAt(rows.Count - 1);
+
+        var filters = new List<ExcelFilter>();
+        if (!string.IsNullOrWhiteSpace(search)) filters.Add(new ExcelFilter("Búsqueda", search.Trim()));
+        if (status is { } value) filters.Add(new ExcelFilter("Estado", Describe(value)));
+
+        var bytes = excel.Build(new ExcelReport(
+            SheetName: "Personas",
+            Title: "Personas",
+            Company: company.Name,
+            Columns:
+            [
+                new ExcelColumn("Código"), new ExcelColumn("Nombre"), new ExcelColumn("Cédula"),
+                new ExcelColumn("Cargo"), new ExcelColumn("Área"), new ExcelColumn("Correo"),
+                new ExcelColumn("Teléfono"), new ExcelColumn("Ubicación"), new ExcelColumn("Estado"),
+                new ExcelColumn("Ingreso", ExcelFormat.Date), new ExcelColumn("Salida", ExcelFormat.Date),
+                new ExcelColumn("Equipos a cargo", ExcelFormat.Number), new ExcelColumn("Acceso al portal")
+            ],
+            Rows: [.. rows.Select(r => new object?[]
+            {
+                r.Code, r.FullName, r.DocumentId, r.Position, r.Department, r.Email, r.Phone,
+                r.Location, Describe(r.Status), r.HireDate, r.TerminationDate,
+                r.Equipos, r.Portal ? "Sí" : "No"
+            })],
+            Filters: filters,
+            Truncated: truncated));
+
+        return TypedResults.File(bytes, ExcelFileName.ContentType, ExcelFileName.For("personas", company));
     }
+
+    private static string Describe(EmployeeStatus status) => status switch
+    {
+        EmployeeStatus.Active => "Activo",
+        EmployeeStatus.OnLeave => "De licencia",
+        EmployeeStatus.Inactive => "Inactivo",
+        _ => status.ToString()
+    };
 
     private static async Task<IResult> GetAsync(Guid id, HelpdeskDbContext db, CancellationToken ct)
     {
@@ -102,11 +192,179 @@ public static class EmployeeEndpoints
                 "No se puede eliminar: el empleado tiene equipos asignados. Registre primero el acta de devolución.",
                 statusCode: 400);
 
+        // Darlo de baja sin más dejaría esas ubicaciones sin quién responda por sus equipos, y en
+        // silencio: quien lo hace tiene que nombrar antes al relevo.
+        var responsableDe = await db.Locations
+            .Where(l => l.ResponsibleEmployeeId == id)
+            .Select(l => l.Name)
+            .ToListAsync(ct);
+
+        if (responsableDe.Count > 0)
+            return TypedResults.Problem(
+                $"No se puede eliminar: es responsable de {string.Join(", ", responsableDe)}. " +
+                "Nombre otro responsable en Configuración → Ubicaciones.",
+                statusCode: 400);
+
         employee.DeletedAt = DateTimeOffset.UtcNow;
         employee.Status = EmployeeStatus.Inactive;
         await db.SaveChangesAsync(ct);
         return TypedResults.NoContent();
     }
+
+    /// <summary>
+    /// Traspasa la persona a otra empresa del grupo.
+    ///
+    /// No mueve la ficha de empresa, y eso es lo importante: <see cref="Employee"/> está filtrado
+    /// por empresa, así que cambiarle el CompanyId dejaría sin nombre la cadena de custodia de los
+    /// equipos que tuvo aquí. Lo que hace es lo que pasa en la realidad entre empresas hermanas:
+    /// se abre una ficha nueva allá y, si la persona se va, se cierra la de aquí. Las dos quedan
+    /// enlazadas por <see cref="Employee.GroupPersonId"/>.
+    /// </summary>
+    private static async Task<IResult> TransferAsync(
+        Guid id, TransferEmployeeRequest request, HttpContext http, HelpdeskDbContext db,
+        ITenantContext tenant, ICurrentUser currentUser, CancellationToken ct)
+    {
+        var employee = await db.Employees.Include(e => e.Assignments).FirstOrDefaultAsync(e => e.Id == id, ct);
+        if (employee is null) return TypedResults.NotFound();
+
+        if (request.TargetCompanyId == employee.CompanyId)
+            return TypedResults.Problem("La persona ya pertenece a esa empresa.", statusCode: 400);
+
+        // No se empuja gente a una empresa a la que uno no entra.
+        if (!currentUser.IsSuperAdmin && !http.User.AccessibleCompanyIds().Contains(request.TargetCompanyId))
+            return TypedResults.Problem("No tiene acceso a la empresa de destino.", statusCode: 403);
+
+        // Irse con equipos en la mano dejaría al inventario de esta empresa sin custodio real.
+        if (!request.KeepInCurrentCompany && employee.Assignments.Any(a => a.Status == AssignmentStatus.Active))
+            return TypedResults.Problem(
+                "No se puede dar por terminada su relación aquí: aún tiene equipos en su poder. " +
+                "Registre primero el acta de devolución.",
+                statusCode: 400);
+
+        tenant.SetBypass(true);
+        try
+        {
+            var target = await db.Companies.FirstOrDefaultAsync(c => c.Id == request.TargetCompanyId && c.IsActive, ct);
+            if (target is null)
+                return TypedResults.Problem("La empresa de destino no existe o está inactiva.", statusCode: 400);
+
+            // La misma persona no puede tener dos fichas en la misma empresa. Se busca por el
+            // vínculo de grupo y, a falta de él, por la cédula, que es como la reconoce la gente.
+            var yaEsta = await db.Employees
+                .Where(e => e.CompanyId == target.Id && e.DeletedAt == null)
+                .Where(e => (employee.GroupPersonId != null && e.GroupPersonId == employee.GroupPersonId)
+                            || (employee.DocumentId != null && e.DocumentId == employee.DocumentId))
+                .Select(e => e.FullName)
+                .FirstOrDefaultAsync(ct);
+
+            if (yaEsta is not null)
+                return TypedResults.Problem(
+                    $"«{yaEsta}» ya está registrada en {target.Name}; no hace falta traspasarla.",
+                    statusCode: 400);
+
+            // El vínculo de grupo se crea en el primer traspaso y de ahí en adelante se hereda.
+            employee.GroupPersonId ??= Guid.CreateVersion7();
+
+            var copia = new Employee
+            {
+                CompanyId = target.Id,
+                GroupPersonId = employee.GroupPersonId,
+                Code = employee.Code,
+                FullName = employee.FullName,
+                DocumentId = employee.DocumentId,
+                Position = employee.Position,
+                Department = employee.Department,
+                Email = employee.Email,
+                Phone = employee.Phone,
+                Location = employee.Location,
+                Status = EmployeeStatus.Active,
+                HireDate = request.HireDate ?? DateOnly.FromDateTime(DateTime.Today)
+                // El acceso al portal no se copia: cada empresa decide a quién deja entrar, y el
+                // alta de acceso ya sabe enlazar una cuenta existente por su correo.
+            };
+
+            db.Employees.Add(copia);
+
+            if (!request.KeepInCurrentCompany)
+            {
+                employee.Status = EmployeeStatus.Inactive;
+                employee.TerminationDate = request.TerminationDate ?? DateOnly.FromDateTime(DateTime.Today);
+            }
+
+            await db.SaveChangesAsync(ct);
+
+            db.AuditLogs.Add(new AuditLog
+            {
+                CompanyId = employee.CompanyId,
+                UserId = currentUser.UserId,
+                UserName = currentUser.FullName,
+                Action = "employee.transfer",
+                EntityType = nameof(Employee),
+                EntityId = employee.Id,
+                Data = JsonSerializer.Serialize(new
+                {
+                    persona = employee.FullName,
+                    destino = target.Name,
+                    fichaDestino = copia.Id,
+                    cerradaEnOrigen = !request.KeepInCurrentCompany
+                }, TransferJson),
+                IpAddress = currentUser.IpAddress
+            });
+            await db.SaveChangesAsync(ct);
+
+            return TypedResults.Ok(new TransferEmployeeResult(
+                copia.Id, target.Name, !request.KeepInCurrentCompany));
+        }
+        finally
+        {
+            tenant.SetBypass(false);
+        }
+    }
+
+    /// <summary>Otras fichas de la misma persona en el grupo, para saber dónde más está.</summary>
+    private static async Task<IResult> GetElsewhereAsync(
+        Guid id, HttpContext http, HelpdeskDbContext db, ITenantContext tenant,
+        ICurrentUser currentUser, CancellationToken ct)
+    {
+        var employee = await db.Employees.AsNoTracking()
+            .Where(e => e.Id == id)
+            .Select(e => new { e.Id, e.GroupPersonId, e.DocumentId })
+            .FirstOrDefaultAsync(ct);
+
+        if (employee is null) return TypedResults.NotFound();
+        if (employee.GroupPersonId is null && employee.DocumentId is null)
+            return TypedResults.Ok(Array.Empty<EmployeeElsewhere>());
+
+        var accesibles = currentUser.IsSuperAdmin ? null : http.User.AccessibleCompanyIds().ToList();
+
+        tenant.SetBypass(true);
+        try
+        {
+            var query = db.Employees.AsNoTracking()
+                .Where(e => e.Id != employee.Id && e.DeletedAt == null)
+                .Where(e => (employee.GroupPersonId != null && e.GroupPersonId == employee.GroupPersonId)
+                            || (employee.DocumentId != null && e.DocumentId == employee.DocumentId));
+
+            if (accesibles is not null) query = query.Where(e => accesibles.Contains(e.CompanyId));
+
+            var items = await query
+                .OrderBy(e => e.Company.Name)
+                .Select(e => new EmployeeElsewhere(
+                    e.Id, e.CompanyId, e.Company.Code, e.Company.Name,
+                    e.FullName, e.Position, e.Status,
+                    e.Assignments.Count(a => a.Status == AssignmentStatus.Active)))
+                .ToListAsync(ct);
+
+            return TypedResults.Ok(items);
+        }
+        finally
+        {
+            tenant.SetBypass(false);
+        }
+    }
+
+    /// <summary>El detalle de auditoría se guarda en camelCase, igual que el resto de la API.</summary>
+    private static readonly JsonSerializerOptions TransferJson = new(JsonSerializerDefaults.Web);
 
     /// <summary>Equipos de la persona. Por defecto sólo los vigentes; con includeHistory=true, también los devueltos.</summary>
     /// <summary>
@@ -254,12 +512,7 @@ public static class EmployeeEndpoints
 
         var items = await query
             .OrderByDescending(a => a.AssignedAt)
-            .Select(a => new AssignmentDto(
-                a.Id, a.AssetId, a.Asset.AssetTag, a.Asset.Name, a.Asset.Category.Name,
-                a.EmployeeId, a.Employee.FullName, a.AssignedAt, a.ExpectedReturnAt, a.ReturnedAt,
-                a.Status, a.ConditionOnDelivery, a.ConditionOnReturn,
-                a.DeliveryActa != null ? a.DeliveryActa.Number : null, a.DeliveryActaId,
-                a.ReturnActa != null ? a.ReturnActa.Number : null, a.ReturnActaId, a.Notes))
+            .Select(AssetEndpoints.ProjectAssignment)
             .ToListAsync(ct);
 
         return TypedResults.Ok(items);

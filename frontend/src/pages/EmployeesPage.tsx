@@ -3,21 +3,32 @@ import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Pencil, Plus, Search } from 'lucide-react'
 import { api } from '../lib/api'
-import type { Employee, Paged } from '../lib/types'
+import type { Employee, EmployeeListSummary, Paged } from '../lib/types'
 import { employeeStatusLabel, formatDate } from '../lib/format'
 import { Badge, Button, EmptyState, Input, Loading, PageHeader, Panel } from '../components/ui'
 import { EmployeeDialog } from '../components/EmployeeDialog'
+import { TablePager } from '../components/TablePager'
+import { ExportButton, SummaryStrip } from '../components/SummaryStrip'
 
 export default function EmployeesPage() {
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(25)
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Employee | null>(null)
 
+  const filters = { search: search || undefined }
+
   const employees = useQuery({
-    queryKey: ['employees', search, page],
+    queryKey: ['employees', filters, page, pageSize],
     queryFn: async () =>
-      (await api.get<Paged<Employee>>('/employees', { params: { search: search || undefined, page, pageSize: 25 } })).data,
+      (await api.get<Paged<Employee>>('/employees', { params: { ...filters, page, pageSize } })).data,
+  })
+
+  // Sin la página en la clave: los totales no cambian al pasar de página.
+  const summary = useQuery({
+    queryKey: ['employees-summary', filters],
+    queryFn: async () => (await api.get<EmployeeListSummary>('/employees/summary', { params: filters })).data,
   })
 
   return (
@@ -26,7 +37,12 @@ export default function EmployeesPage() {
         eyebrow="Directorio"
         title="Personas"
         description="Quién trabaja en la empresa, qué equipos tiene y cuántos tickets abiertos."
-        actions={<Button variant="primary" onClick={() => setCreating(true)}><Plus size={14} /> Agregar persona</Button>}
+        actions={
+          <>
+            <ExportButton endpoint="/employees/export" params={filters} disabled={summary.data?.total === 0} />
+            <Button variant="primary" onClick={() => setCreating(true)}><Plus size={14} /> Agregar persona</Button>
+          </>
+        }
       />
 
       <div className="relative mb-4 max-w-md">
@@ -39,6 +55,18 @@ export default function EmployeesPage() {
           aria-label="Buscar personas"
         />
       </div>
+
+      <SummaryStrip
+        loading={summary.isFetching}
+        figures={summary.data ? [
+          { label: 'Personas', value: summary.data.total },
+          { label: 'Activas', value: summary.data.active },
+          { label: 'De licencia', value: summary.data.onLeave },
+          { label: 'Inactivas', value: summary.data.inactive },
+          { label: 'Con equipos', value: summary.data.withAssets },
+          { label: 'Con portal', value: summary.data.withPortalAccess },
+        ] : []}
+      />
 
       <Panel>
         {employees.isLoading ? (
@@ -98,16 +126,16 @@ export default function EmployeesPage() {
         )}
       </Panel>
 
-      {employees.data && employees.data.totalPages > 1 && (
-        <nav className="mt-3 flex items-center justify-between text-[13px]">
-          <span style={{ color: 'var(--text-muted)' }}>
-            {employees.data.total} personas · página {employees.data.page} de {employees.data.totalPages}
-          </span>
-          <div className="flex gap-2">
-            <Button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>Anterior</Button>
-            <Button onClick={() => setPage((p) => p + 1)} disabled={page >= employees.data.totalPages}>Siguiente</Button>
-          </div>
-        </nav>
+      {employees.data && (
+        <TablePager
+          total={employees.data.total}
+          page={employees.data.page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(size) => { setPageSize(size); setPage(1) }}
+          noun="personas"
+          nounSingular="persona"
+        />
       )}
 
       {creating && <EmployeeDialog onClose={() => setCreating(false)} />}

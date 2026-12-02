@@ -3,10 +3,12 @@ import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Plus, Search } from 'lucide-react'
 import { api } from '../lib/api'
-import type { ActaListItem, Paged } from '../lib/types'
+import type { ActaListItem, ActaListSummary, Paged } from '../lib/types'
 import { actaStatusLabel, actaTypeLabel, formatDate } from '../lib/format'
 import { Badge, Button, EmptyState, Input, Loading, PageHeader, Panel, Tag } from '../components/ui'
 import { Combobox, optionsFrom } from '../components/Combobox'
+import { TablePager } from '../components/TablePager'
+import { ExportButton, SummaryStrip } from '../components/SummaryStrip'
 
 export default function ActasPage() {
   const [search, setSearch] = useState('')
@@ -14,13 +16,24 @@ export default function ActasPage() {
   const [status, setStatus] = useState('')
   const [legacy, setLegacy] = useState('')
   const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(25)
+
+  const filters = {
+    search: search || undefined,
+    type: type || undefined,
+    status: status || undefined,
+    legacy: legacy || undefined,
+  }
 
   const actas = useQuery({
-    queryKey: ['actas', search, type, status, legacy, page],
+    queryKey: ['actas', filters, page, pageSize],
     queryFn: async () =>
-      (await api.get<Paged<ActaListItem>>('/actas', {
-        params: { search: search || undefined, type: type || undefined, status: status || undefined, legacy: legacy || undefined, page, pageSize: 25 },
-      })).data,
+      (await api.get<Paged<ActaListItem>>('/actas', { params: { ...filters, page, pageSize } })).data,
+  })
+
+  const summary = useQuery({
+    queryKey: ['actas-summary', filters],
+    queryFn: async () => (await api.get<ActaListSummary>('/actas/summary', { params: filters })).data,
   })
 
   return (
@@ -29,7 +42,12 @@ export default function ActasPage() {
         eyebrow="Documentos"
         title="Actas"
         description="Entregas y devoluciones numeradas, con su PDF y su firma."
-        actions={<Link to="/actas/nueva"><Button variant="primary"><Plus size={14} /> Nueva acta</Button></Link>}
+        actions={
+          <>
+            <ExportButton endpoint="/actas/export" params={filters} disabled={summary.data?.total === 0} />
+            <Link to="/actas/nueva"><Button variant="primary"><Plus size={14} /> Nueva acta</Button></Link>
+          </>
+        }
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -77,6 +95,18 @@ export default function ActasPage() {
         />
       </div>
 
+      <SummaryStrip
+        loading={summary.isFetching}
+        figures={summary.data ? [
+          { label: 'Actas', value: summary.data.total },
+          { label: 'Entregas', value: summary.data.deliveries },
+          { label: 'Devoluciones', value: summary.data.returns },
+          { label: 'Firmadas', value: summary.data.signed },
+          { label: 'Sin firmar', value: summary.data.pendingSignature, tone: summary.data.pendingSignature > 0 ? 'warning' : 'neutral' },
+          { label: 'Anuladas', value: summary.data.voided, tone: summary.data.voided > 0 ? 'critical' : 'neutral' },
+        ] : []}
+      />
+
       <Panel>
         {actas.isLoading ? (
           <Loading />
@@ -98,7 +128,14 @@ export default function ActasPage() {
                     <td><Link to={`/actas/${acta.id}`}><Tag>{acta.number}</Tag></Link></td>
                     <td>{actaTypeLabel[acta.type]}</td>
                     <td>{acta.emitterName}</td>
-                    <td>{acta.receiverName}</td>
+                    <td>
+                      {acta.receiverName}
+                      {acta.locationName && (
+                        <span className="block text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                          por {acta.locationName}
+                        </span>
+                      )}
+                    </td>
                     <td>{formatDate(acta.actaDate)}</td>
                     <td className="text-right tabular-nums">{acta.itemCount}</td>
                     <td>
@@ -118,16 +155,16 @@ export default function ActasPage() {
         )}
       </Panel>
 
-      {actas.data && actas.data.totalPages > 1 && (
-        <nav className="mt-3 flex items-center justify-between text-[13px]">
-          <span style={{ color: 'var(--text-muted)' }}>
-            {actas.data.total} actas · página {actas.data.page} de {actas.data.totalPages}
-          </span>
-          <div className="flex gap-2">
-            <Button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>Anterior</Button>
-            <Button onClick={() => setPage((p) => p + 1)} disabled={page >= actas.data.totalPages}>Siguiente</Button>
-          </div>
-        </nav>
+      {actas.data && (
+        <TablePager
+          total={actas.data.total}
+          page={actas.data.page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(size) => { setPageSize(size); setPage(1) }}
+          noun="actas"
+          nounSingular="acta"
+        />
       )}
     </>
   )

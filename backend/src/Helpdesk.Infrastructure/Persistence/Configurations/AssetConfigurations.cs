@@ -31,7 +31,6 @@ public class AssetConfig : IEntityTypeConfiguration<Asset>
         e.Property(x => x.MacAddress).HasMaxLength(40);
         e.Property(x => x.ImeiOrPhoneNumber).HasMaxLength(60);
         e.Property(x => x.Currency).HasMaxLength(3);
-        e.Property(x => x.Location).HasMaxLength(160);
         e.Property(x => x.Notes).HasMaxLength(2000);
         e.Property(x => x.PurchaseCost).HasPrecision(14, 2);
 
@@ -44,6 +43,26 @@ public class AssetConfig : IEntityTypeConfiguration<Asset>
         e.HasOne(x => x.Company).WithMany(c => c.Assets).HasForeignKey(x => x.CompanyId).OnDelete(DeleteBehavior.Restrict);
         e.HasOne(x => x.Category).WithMany().HasForeignKey(x => x.CategoryId).OnDelete(DeleteBehavior.Restrict);
         e.HasOne(x => x.CurrentAssignment).WithMany().HasForeignKey(x => x.CurrentAssignmentId).OnDelete(DeleteBehavior.SetNull);
+        // Restrict y no SetNull: borrar una ubicación con equipos dentro debe fallar, no dejarlos sin sitio en silencio.
+        e.HasOne(x => x.Location).WithMany().HasForeignKey(x => x.LocationId).OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public class LocationConfig : IEntityTypeConfiguration<Location>
+{
+    public void Configure(EntityTypeBuilder<Location> e)
+    {
+        e.ToTable("locations");
+        e.Property(x => x.Name).HasMaxLength(160).IsRequired();
+        e.Property(x => x.Description).HasMaxLength(500);
+
+        // El nombre es el identificador que usa la gente —«Sala de reuniones»—, así que no puede
+        // repetirse dentro de la empresa: dos filas iguales devolverían el problema que esto resuelve.
+        e.HasIndex(x => new { x.CompanyId, x.Name }).IsUnique()
+            .HasFilter("\"DeletedAt\" IS NULL");
+
+        e.HasOne(x => x.Company).WithMany().HasForeignKey(x => x.CompanyId).OnDelete(DeleteBehavior.Restrict);
+        e.HasOne(x => x.ResponsibleEmployee).WithMany().HasForeignKey(x => x.ResponsibleEmployeeId).OnDelete(DeleteBehavior.SetNull);
     }
 }
 
@@ -51,13 +70,23 @@ public class AssetAssignmentConfig : IEntityTypeConfiguration<AssetAssignment>
 {
     public void Configure(EntityTypeBuilder<AssetAssignment> e)
     {
-        e.ToTable("asset_assignments");
         e.Property(x => x.Notes).HasMaxLength(1000);
         e.Property(x => x.ReturnNotes).HasMaxLength(1000);
         e.HasIndex(x => new { x.AssetId, x.Status });
         e.HasIndex(x => new { x.EmployeeId, x.Status });
+        e.HasIndex(x => new { x.LocationId, x.Status });
+        e.Ignore(x => x.Kind);
+
+        // La regla del modelo: toda tenencia tiene exactamente un custodio. Vive en la base y no
+        // sólo en el servicio, porque una carga por SQL también tiene que respetarla.
+        e.ToTable("asset_assignments", t => t.HasCheckConstraint(
+            "ck_asset_assignments_un_custodio",
+            "(\"EmployeeId\" IS NOT NULL) <> (\"LocationId\" IS NOT NULL)"));
+
         e.HasOne(x => x.Asset).WithMany(a => a.Assignments).HasForeignKey(x => x.AssetId).OnDelete(DeleteBehavior.Cascade);
         e.HasOne(x => x.Employee).WithMany(p => p.Assignments).HasForeignKey(x => x.EmployeeId).OnDelete(DeleteBehavior.Restrict);
+        e.HasOne(x => x.Location).WithMany(l => l.Assignments).HasForeignKey(x => x.LocationId).OnDelete(DeleteBehavior.Restrict);
+        e.HasOne(x => x.ResponsibleEmployee).WithMany().HasForeignKey(x => x.ResponsibleEmployeeId).OnDelete(DeleteBehavior.SetNull);
         e.HasOne(x => x.DeliveryActa).WithMany().HasForeignKey(x => x.DeliveryActaId).OnDelete(DeleteBehavior.SetNull);
         e.HasOne(x => x.ReturnActa).WithMany().HasForeignKey(x => x.ReturnActaId).OnDelete(DeleteBehavior.SetNull);
     }
@@ -89,6 +118,7 @@ public class ActaConfig : IEntityTypeConfiguration<Acta>
         e.Property(x => x.EmitterPosition).HasMaxLength(120);
         e.Property(x => x.ReceiverName).HasMaxLength(160).IsRequired();
         e.Property(x => x.ReceiverPosition).HasMaxLength(120);
+        e.Property(x => x.LocationName).HasMaxLength(160);
         e.Property(x => x.Observations).HasMaxLength(2000);
         e.Property(x => x.DeclarationText).HasMaxLength(2000);
         e.Property(x => x.Title).HasMaxLength(200);
@@ -97,6 +127,12 @@ public class ActaConfig : IEntityTypeConfiguration<Acta>
         e.HasOne(x => x.Company).WithMany().HasForeignKey(x => x.CompanyId).OnDelete(DeleteBehavior.Restrict);
         e.HasOne(x => x.EmitterEmployee).WithMany().HasForeignKey(x => x.EmitterEmployeeId).OnDelete(DeleteBehavior.SetNull);
         e.HasOne(x => x.ReceiverEmployee).WithMany().HasForeignKey(x => x.ReceiverEmployeeId).OnDelete(DeleteBehavior.SetNull);
+        e.HasOne(x => x.Location).WithMany().HasForeignKey(x => x.LocationId).OnDelete(DeleteBehavior.SetNull);
+
+        // Restrict: el acta anulada es la prueba de por qué existe la nueva, así que no se borra
+        // por debajo. Las actas no se borran nunca, pero la regla queda dicha en el esquema.
+        e.HasOne(x => x.ReplacesActa).WithMany().HasForeignKey(x => x.ReplacesActaId).OnDelete(DeleteBehavior.Restrict);
+        e.HasIndex(x => x.ReplacesActaId);
     }
 }
 

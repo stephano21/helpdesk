@@ -3,12 +3,14 @@ import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Plus, Search } from 'lucide-react'
 import { api } from '../lib/api'
-import type { Paged, TicketCategory, TicketListItem, TicketPriority } from '../lib/types'
+import type { Paged, TicketCategory, TicketListItem, TicketListSummary, TicketPriority } from '../lib/types'
 import {
   relativeTime, slaState, ticketPriorityLabel, ticketSourceLabel, ticketStatusLabel,
 } from '../lib/format'
 import { Badge, Button, EmptyState, Input, Loading, PageHeader, Panel, Tag } from '../components/ui'
 import { Combobox, optionsFrom } from '../components/Combobox'
+import { TablePager } from '../components/TablePager'
+import { ExportButton, SummaryStrip } from '../components/SummaryStrip'
 
 const priorityTone: Record<TicketPriority, 'neutral' | 'warning' | 'critical'> = {
   Low: 'neutral', Medium: 'neutral', High: 'warning', Critical: 'critical',
@@ -21,6 +23,18 @@ export default function TicketsPage() {
   const [categoryId, setCategoryId] = useState('')
   const [mine, setMine] = useState(false)
   const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(25)
+
+  // Sin filtro de estado la pantalla muestra sólo lo abierto, que es la cola de trabajo real.
+  // Ese matiz tiene que viajar también al resumen y al Excel, o dirían cosas distintas.
+  const filters = {
+    search: search || undefined,
+    status: status || undefined,
+    priority: priority || undefined,
+    categoryId: categoryId || undefined,
+    mine: mine || undefined,
+    onlyOpen: status ? undefined : true,
+  }
 
   const categories = useQuery({
     queryKey: ['ticket-categories'],
@@ -28,20 +42,14 @@ export default function TicketsPage() {
   })
 
   const tickets = useQuery({
-    queryKey: ['tickets', search, status, priority, categoryId, mine, page],
+    queryKey: ['tickets', filters, page, pageSize],
     queryFn: async () =>
-      (await api.get<Paged<TicketListItem>>('/tickets', {
-        params: {
-          search: search || undefined,
-          status: status || undefined,
-          priority: priority || undefined,
-          categoryId: categoryId || undefined,
-          mine: mine || undefined,
-          onlyOpen: status ? undefined : true,
-          page,
-          pageSize: 25,
-        },
-      })).data,
+      (await api.get<Paged<TicketListItem>>('/tickets', { params: { ...filters, page, pageSize } })).data,
+  })
+
+  const summary = useQuery({
+    queryKey: ['tickets-summary', filters],
+    queryFn: async () => (await api.get<TicketListSummary>('/tickets/summary', { params: filters })).data,
   })
 
   function resetPage<T>(setter: (value: T) => void) {
@@ -54,7 +62,12 @@ export default function TicketsPage() {
         eyebrow="Mesa de ayuda"
         title="Tickets"
         description="Todo lo que entra por el portal, el correo, la API o el chat llega a esta única cola."
-        actions={<Link to="/tickets/nuevo"><Button variant="primary"><Plus size={14} /> Nuevo ticket</Button></Link>}
+        actions={
+          <>
+            <ExportButton endpoint="/tickets/export" params={filters} disabled={summary.data?.total === 0} />
+            <Link to="/tickets/nuevo"><Button variant="primary"><Plus size={14} /> Nuevo ticket</Button></Link>
+          </>
+        }
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -106,6 +119,18 @@ export default function TicketsPage() {
         </label>
       </div>
 
+      <SummaryStrip
+        loading={summary.isFetching}
+        figures={summary.data ? [
+          { label: 'Tickets', value: summary.data.total },
+          { label: 'Nuevos', value: summary.data.new },
+          { label: 'Abiertos', value: summary.data.open },
+          { label: 'En espera', value: summary.data.pending },
+          { label: 'Resueltos', value: summary.data.resolved },
+          { label: 'SLA incumplido', value: summary.data.breached, tone: summary.data.breached > 0 ? 'critical' : 'neutral' },
+        ] : []}
+      />
+
       <Panel>
         {tickets.isLoading ? (
           <Loading />
@@ -152,16 +177,15 @@ export default function TicketsPage() {
         )}
       </Panel>
 
-      {tickets.data && tickets.data.totalPages > 1 && (
-        <nav className="mt-3 flex items-center justify-between text-[13px]">
-          <span style={{ color: 'var(--text-muted)' }}>
-            {tickets.data.total} tickets · página {tickets.data.page} de {tickets.data.totalPages}
-          </span>
-          <div className="flex gap-2">
-            <Button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>Anterior</Button>
-            <Button onClick={() => setPage((p) => p + 1)} disabled={page >= tickets.data.totalPages}>Siguiente</Button>
-          </div>
-        </nav>
+      {tickets.data && (
+        <TablePager
+          total={tickets.data.total}
+          page={tickets.data.page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(size) => { setPageSize(size); setPage(1) }}
+          noun="tickets"
+        />
       )}
     </>
   )

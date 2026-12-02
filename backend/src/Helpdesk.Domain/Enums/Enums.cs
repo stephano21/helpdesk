@@ -17,13 +17,34 @@ public enum EmployeeStatus { Active = 0, OnLeave = 1, Inactive = 2 }
 public enum AssetStatus
 {
     Available = 0,
+    /// <summary>En poder de una persona, que firmó por él.</summary>
     Assigned = 1,
     InRepair = 2,
     Reserved = 3,
     Retired = 4,
     Lost = 5,
-    Stolen = 6
+    Stolen = 6,
+    /// <summary>
+    /// En uso en una ubicación de la oficina —el televisor de la sala, la impresora del piso—.
+    /// No está disponible para entregar, pero tampoco lo tiene nadie a título personal.
+    /// </summary>
+    InService = 7
 }
+
+/// <summary>Clase de sitio, para agrupar y para saber qué se espera de él.</summary>
+public enum LocationKind
+{
+    Office = 0,
+    MeetingRoom = 1,
+    Reception = 2,
+    Warehouse = 3,
+    ServerRoom = 4,
+    CommonArea = 5,
+    Other = 6
+}
+
+/// <summary>Quién custodia el equipo en una tenencia: una persona o una ubicación.</summary>
+public enum CustodyKind { Employee = 0, Location = 1 }
 
 /// <summary>Estado físico, se imprime en la columna ESTADO del acta.</summary>
 public enum AssetCondition { New = 0, Good = 1, Fair = 2, Poor = 3, Damaged = 4 }
@@ -40,7 +61,11 @@ public enum AssetEventType
     Maintenance = 5,
     ActaIssued = 6,
     TicketLinked = 7,
-    Retired = 8
+    Retired = 8,
+    /// <summary>Quedó en uso en una ubicación, bajo la responsabilidad del área.</summary>
+    PlacedInService = 9,
+    /// <summary>Salió de servicio en esa ubicación y volvió al inventario.</summary>
+    RemovedFromService = 10
 }
 
 /// <summary>Cómo se imprime el encabezado del acta, según la plantilla de cada empresa.</summary>

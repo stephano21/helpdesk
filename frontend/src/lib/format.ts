@@ -45,6 +45,7 @@ export function relativeTime(value?: string | null): string {
 export const assetStatusLabel: Record<AssetStatus, string> = {
   Available: 'Disponible',
   Assigned: 'Asignado',
+  InService: 'En servicio',
   InRepair: 'En reparación',
   Reserved: 'Reservado',
   Retired: 'Dado de baja',
@@ -58,6 +59,16 @@ export const assetConditionLabel: Record<AssetCondition, string> = {
 
 export const assignmentStatusLabel: Record<AssignmentStatus, string> = {
   Active: 'Vigente', Returned: 'Devuelto', Cancelled: 'Anulado',
+}
+
+export const locationKindLabel: Record<import('./types').LocationKind, string> = {
+  Office: 'Oficina',
+  MeetingRoom: 'Sala de reuniones',
+  Reception: 'Recepción',
+  Warehouse: 'Bodega',
+  ServerRoom: 'Cuarto de equipos',
+  CommonArea: 'Área común',
+  Other: 'Otro',
 }
 
 export const employeeStatusLabel: Record<EmployeeStatus, string> = {

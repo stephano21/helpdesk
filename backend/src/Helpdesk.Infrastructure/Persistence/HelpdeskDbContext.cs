@@ -23,6 +23,7 @@ public class HelpdeskDbContext(DbContextOptions<HelpdeskDbContext> options, ITen
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<Employee> Employees => Set<Employee>();
     public DbSet<AssetCategory> AssetCategories => Set<AssetCategory>();
+    public DbSet<Location> Locations => Set<Location>();
     public DbSet<Asset> Assets => Set<Asset>();
     public DbSet<AssetAssignment> AssetAssignments => Set<AssetAssignment>();
     public DbSet<AssetEvent> AssetEvents => Set<AssetEvent>();
